@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --color-navy: #0b1520;
+  --color-ink: #101828;
+  --color-muted: #667085;
+  --color-paper: #f4f6f8;
+  --color-card: #ffffff;
+  --color-line: #e6eaef;
+  --color-teal: #14c4b8;
+  --color-teal-deep: #0e8f86;
+  --color-mint: #e7f6f4;
+  --color-green: #0f8a5f;
+  --color-green-deep: #0c6e4c;
+  --color-gold: #e8a317;
+  --color-good: #15964a;
+  --color-mid: #e0a106;
+  --color-low: #ef8a2a;
+  --color-warn: #f4b000;
+  --radius-card: 0.875rem;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  body {
+    font-family: var(--font-sans);
+    background: var(--color-paper);
+    color: var(--color-ink);
+  }
+}
+
+.leaflet-container {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: #d5dde6;
+  font-family: var(--font-sans);
+  z-index: 0;
+}
+
+.leaflet-container img.leaflet-tile {
+  mix-blend-mode: normal !important;
+  max-width: none !important;
+}
+
+.pin-wrap {
+  background: transparent;
+  border: none;
+}
+
+.pin {
+  display: flex;
+  width: 1.75rem;
+  height: 1.75rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 2px solid var(--color-card);
+  color: var(--color-card);
+  box-shadow: 0 2px 8px rgb(11 21 32 / 0.28);
+}
+
+.pin svg {
+  width: 0.85rem;
+  height: 0.85rem;
+  fill: currentColor;
+}
+
+.pin-good { background: var(--color-good); }
+.pin-mid { background: var(--color-mid); }
+.pin-low { background: var(--color-low); }
+.pin-on {
+  outline: 3px solid var(--color-teal);
+  outline-offset: 1px;
+}
