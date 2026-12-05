@@ -75,9 +75,22 @@ async function placesAlong(boxes: Box[], diets: DietId[]): Promise<Stop[]> {
   const parts = boxes.flatMap((box) => {
     const area = `(${box.south},${box.west},${box.north},${box.east})`;
     const dietNodes = diets.map((diet) => `node["amenity"~"cafe|restaurant|fast_food"]["${DIET_TAGS[diet]}"~"yes|only"]${area};`);
-    return [`node["highway"="rest_area"]${area};`, `node["highway"="services"]${area};`, `node["amenity"="fuel"]${area};`, ...dietNodes];
+    return [
+      `node["highway"="rest_area"]${area};`,
+      `way["highway"="rest_area"]${area};`,
+      `node["highway"="services"]${area};`,
+      `node["amenity"="fuel"]${area};`,
+      `node["natural"="beach"]${area};`,
+      `way["natural"="beach"]${area};`,
+      `node["leisure"="dog_park"]${area};`,
+      `way["leisure"="dog_park"]${area};`,
+      `node["leisure"="playground"]${area};`,
+      `node["leisure"="park"]${area};`,
+      `node["tourism"="viewpoint"]${area};`,
+      ...dietNodes,
+    ];
   });
-  const query = `[out:json][timeout:8];(${parts.join("\n")});out center 40;`;
+  const query = `[out:json][timeout:12];(${parts.join("\n")});out center 80;`;
   try {
     const response = await fetch("https://overpass-api.de/api/interpreter", {
       method: "POST",
@@ -97,22 +110,43 @@ async function placesAlong(boxes: Box[], diets: DietId[]): Promise<Stop[]> {
         if (lat == null || lon == null) return null;
         const dietsFound = dietsFrom(tags);
         const food = tags.amenity === "cafe" || tags.amenity === "restaurant" || tags.amenity === "fast_food";
+        const kind =
+          tags.leisure === "dog_park"
+            ? "Dog park"
+            : tags.natural === "beach" || tags.leisure === "beach"
+              ? "Beach"
+              : tags.leisure === "playground"
+                ? "Playground"
+                : tags.tourism === "viewpoint"
+                  ? "Viewpoint"
+                  : tags.leisure === "park"
+                    ? "Park"
+                    : tags.amenity === "fuel"
+                      ? "Fuel"
+                      : tags.highway === "rest_area"
+                        ? "Rest area"
+                        : "Stop";
         const amenities: Amenity[] = ["open"];
         if (food) amenities.push("food");
         if (tags.amenity === "fuel") amenities.push("fuel");
         if (tags.toilets === "yes" || tags.highway === "rest_area") amenities.push("clean");
+        if (tags.leisure === "dog_park") amenities.push("dogpark", "pet");
+        if (tags.natural === "beach" || tags.leisure === "beach") amenities.push("beach");
+        if (tags.leisure === "playground") amenities.push("playground");
+        if (tags.tourism === "viewpoint") amenities.push("scenic");
+        if (tags.leisure === "park") amenities.push("park");
         return toStop({
           id: `plan-${element.type}-${element.id}`,
-          name: tags.name || (food ? "Cafe" : tags.highway === "rest_area" ? "Rest area" : "Stop"),
+          name: tags.name || kind,
           lat,
           lon,
           location: [tags["addr:city"], tags["addr:state"]].filter(Boolean).join(", ") || "Along the way",
           region: lat > 49 ? "Canada" : "USA",
-          highway: food ? (tags.amenity || "FOOD").toUpperCase() : tags.ref || "REST AREA",
+          highway: kind.toUpperCase(),
           amenities,
           diets: dietsFound,
-          tags: [...(food ? ["Food"] : ["Rest area"]), ...(dietsFound.length ? dietsFound : []), "Live"],
-          tip: dietsFound.length ? `Lists ${dietsFound.join(", ")}` : "Rest stop on this drive",
+          tags: [kind, "Live"],
+          tip: kind,
         });
       })
       .filter((stop): stop is Stop => Boolean(stop));
