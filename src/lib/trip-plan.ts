@@ -30,7 +30,9 @@ export type TripPlan = {
   assumptions: string[];
   ideas: TripIdea[];
   conditions: TripConditions;
+  path: { lat: number; lon: number }[];
   line: { lat: number; lon: number }[];
+  stops: Stop[];
 };
 
 export type TripRequest = {
@@ -40,6 +42,17 @@ export type TripRequest = {
   diets: DietId[];
   needs: string[];
 };
+
+export const checkWeather = createServerFn({ method: "POST" })
+  .validator((input: { lat?: number; lon?: number; label?: string }) => {
+    const lat = typeof input?.lat === "number" && Number.isFinite(input.lat) ? input.lat : 43.7;
+    const lon = typeof input?.lon === "number" && Number.isFinite(input.lon) ? input.lon : -79.4;
+    return { lat, lon, label: typeof input?.label === "string" && input.label.trim() ? input.label.trim() : "Near the map" };
+  })
+  .handler(async ({ data }): Promise<TripConditions> => {
+    const { roadConditions } = await import("./trip-plan.server.ts");
+    return roadConditions({ lat: data.lat, lon: data.lon, label: data.label }, null);
+  });
 
 export const planTrip = createServerFn({ method: "POST" })
   .validator((input: TripRequest) => {
