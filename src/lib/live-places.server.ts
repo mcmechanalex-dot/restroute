@@ -522,7 +522,7 @@ function elementToStop(
     name,
     lat,
     lon,
-    location: [tags["addr:city"], tags["addr:state"] || tags["addr:province"]].filter(Boolean).join(", ") || "Along the route",
+    location: [tags["addr:city"], tags["addr:state"] || tags["addr:province"]].filter(Boolean).join(", ") || "Listed on the public map",
     region: regionOf(lat, lon, tags["addr:country"]),
     highway: tags.ref || (rest ? "REST AREA" : (tags.brand || name).toUpperCase()),
     amenities,
@@ -582,6 +582,72 @@ async function overpassForKinds(centers: { lat: number; lon: number }[], kinds: 
   return merged;
 }
 
+async function overpassNear(center: { lat: number; lon: number }, kinds: string[], radiusKm: number): Promise<Stop[]> {
+  const selectors = kinds.flatMap((kind) => KIND_FILTER[kind] || []);
+  if (!selectors.length) return [];
+  const radius = Math.round(Math.min(70, Math.max(3, radiusKm)) * 1000);
+  const around = `(around:${radius},${center.lat.toFixed(5)},${center.lon.toFixed(5)})`;
+  const clauses = selectors.flatMap((selector) => [`node${selector}${around};`, `way${selector}${around};`]);
+  const query = `[out:json][timeout:12];(${clauses.join("")});out center 60;`;
+  const response = await fetch("https://overpass.openstreetmap.fr/api/interpreter", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": "RestRoute/1.0 (https://restroute.ai)" },
+    body: `data=${encodeURIComponent(query)}`,
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!response.ok) return [];
+  const payload = (await response.json()) as {
+    elements?: Array<{ type: string; id: number; lat?: number; lon?: number; center?: { lat: number; lon: number }; tags?: Record<string, string> }>;
+  };
+  return (payload.elements || [])
+    .map((element) => elementToStop(element, kinds))
+    .filter((stop): stop is Stop => Boolean(stop))
+    .filter((stop) => kmBetween(center.lat, center.lon, stop.lat, stop.lon) <= radiusKm + 1)
+    .sort((a, b) => kmBetween(center.lat, center.lon, a.lat, a.lon) - kmBetween(center.lat, center.lon, b.lat, b.lon));
+}
+
+function dedupeNear(origin: { lat: number; lon: number }, stops: Stop[], country: string) {
+  const seen = new Set<string>();
+  return stops
+    .filter((stop) => {
+      if (country === "ca" && stop.region !== "Canada") return false;
+      if (country === "us" && stop.region !== "USA") return false;
+      if (stop.region !== "Canada" && stop.region !== "USA") return false;
+      if (kmBetween(origin.lat, origin.lon, stop.lat, stop.lon) > 70) return false;
+      if (seen.has(stop.id)) return false;
+      seen.add(stop.id);
+      return true;
+    })
+    .sort((a, b) => kmBetween(origin.lat, origin.lon, a.lat, a.lon) - kmBetween(origin.lat, origin.lon, b.lat, b.lon))
+    .slice(0, 40);
+}
+
+async function searchNearest(lat: number, lon: number, kinds: string[], country: string): Promise<Stop[]> {
+  const origin = { lat, lon };
+  let fromMap = await overpassNear(origin, kinds, 12).catch(() => [] as Stop[]);
+  if (fromMap.length >= 30) {
+    const tighter = await overpassNear(origin, kinds, 5).catch(() => [] as Stop[]);
+    if (tighter.length >= 3) fromMap = tighter;
+  } else if (fromMap.length < 5) {
+    const wider = await overpassNear(origin, kinds, 40).catch(() => [] as Stop[]);
+    if (wider.length) fromMap = wider;
+  }
+  const needed = kinds.filter((kind) => !fromMap.some((stop) => hasKind(stop, kind)));
+  const fallback =
+    fromMap.length < 4 && needed.length
+      ? (
+          await Promise.all(
+            needed.slice(0, 2).map(async (kind) => {
+              const category = ESRI_CATEGORY[kind];
+              const found = category ? await esriSearch(lat, lon, kind, { category }, 40) : [];
+              return found.length ? found : esriSearch(lat, lon, kind, { text: ESRI_TEXT[kind] || kind }, 40);
+            }),
+          )
+        ).flat()
+      : [];
+  return dedupeNear(origin, [...fromMap, ...fallback], country);
+}
+
 export async function searchByKinds(
   lat: number,
   lon: number,
@@ -593,6 +659,7 @@ export async function searchByKinds(
   const requested = kinds.filter((kind) => KIND_FILTER[kind] || ESRI_TEXT[kind]).slice(0, 4);
   const chosen = requested.length ? requested : points.length > 1 ? ["rest", "fuel", "food"] : [];
   if (!chosen.length) return [];
+  if (points.length <= 1) return searchNearest(lat, lon, chosen, country);
   const centers = (points.length > 1 ? stopsAlong(points) : centersInBox(lat, lon, box)).slice(0, 5);
   const fromMap = await overpassForKinds(centers, chosen);
   const needed = chosen.filter((kind) => !fromMap.some((stop) => hasKind(stop, kind)));

@@ -100,6 +100,12 @@ function stopKind(stop: Stop) {
   return labels.find(([id]) => stop.amenities.includes(id))?.[1] || "Stop";
 }
 
+function formatAway(origin: { lat: number; lon: number }, stop: Stop) {
+  const km = kmBetween(origin.lat, origin.lon, stop.lat, stop.lon);
+  if (km < 1) return `${Math.max(1, Math.round(km * 1000))} m away`;
+  return `${km < 10 ? km.toFixed(1) : Math.round(km)} km away`;
+}
+
 function nearRoute(stop: Stop, route: { lat: number; lon: number }[]) {
   if (route.length < 2) return true;
   const step = Math.max(1, Math.floor(route.length / 70));
@@ -143,6 +149,7 @@ export function RestRouteApp() {
   const [liveInfo, setLiveInfo] = useState<LivePlaces | null>(null);
   const [placeChanges, setPlaceChanges] = useState<PlaceChanges | null>(null);
   const [here, setHere] = useState<{ lat: number; lon: number } | null>(null);
+  const [locateState, setLocateState] = useState<"pending" | "ready" | "denied">("pending");
   const [closures, setClosures] = useState<Closure[]>([]);
   const [reportStop, setReportStop] = useState<Stop | null>(null);
   const [offlineNote, setOfflineNote] = useState("");
@@ -244,13 +251,19 @@ export function RestRouteApp() {
     }, 120000);
     boundsHandler.current = onBounds;
     const around = (lat: number, lon: number) => ({ south: lat - 0.45, west: lon - 0.55, north: lat + 0.45, east: lon + 0.55 });
-    pull(around(43.65, -79.38));
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition((position) => {
-        const next = around(position.coords.latitude, position.coords.longitude);
-        setHere({ lat: position.coords.latitude, lon: position.coords.longitude });
-        pull(next);
-      });
+    if (!navigator.geolocation) {
+      setLocateState("denied");
+    } else {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          const next = around(position.coords.latitude, position.coords.longitude);
+          setHere({ lat: position.coords.latitude, lon: position.coords.longitude });
+          setLocateState("ready");
+          pull(next);
+        },
+        () => setLocateState("denied"),
+        { enableHighAccuracy: false, timeout: 12000, maximumAge: 120000 },
+      );
     }
     return () => {
       stopped = true;
@@ -276,9 +289,11 @@ export function RestRouteApp() {
 
   const routeKey = route.length > 1 ? `${route.length}:${route[0].lat.toFixed(2)},${route[0].lon.toFixed(2)}:${route[route.length - 1].lat.toFixed(2)},${route[route.length - 1].lon.toFixed(2)}` : "";
   const boundsKey =
-    routeKey || !mapBounds
+    route.length > 1 || here
       ? ""
-      : [mapBounds.south, mapBounds.west, mapBounds.north, mapBounds.east].map((value) => value.toFixed(1)).join(",");
+      : mapBounds
+        ? [mapBounds.south, mapBounds.west, mapBounds.north, mapBounds.east].map((value) => value.toFixed(1)).join(",")
+        : "";
 
   useEffect(() => {
     const onRoute = route.length > 1;
@@ -287,28 +302,33 @@ export function RestRouteApp() {
       setFilterLoading(false);
       return;
     }
+    if (!onRoute && locateState === "pending") {
+      setFilterLoading(true);
+      return;
+    }
+    const origin = onRoute
+      ? (here ?? route[0])
+      : locateState === "ready" && here
+        ? here
+        : mapBounds
+          ? { lat: (mapBounds.north + mapBounds.south) / 2, lon: (mapBounds.east + mapBounds.west) / 2 }
+          : null;
+    if (!origin) {
+      setFilterLoading(false);
+      return;
+    }
     let stopped = false;
     setFilterLoading(true);
     const timer = window.setTimeout(() => {
-      const box = onRoute
-        ? undefined
-        : mapBounds ?? {
-            south: (here?.lat ?? 43.7) - 0.6,
-            north: (here?.lat ?? 43.7) + 0.6,
-            west: (here?.lon ?? -79.4) - 0.8,
-            east: (here?.lon ?? -79.4) + 0.8,
-          };
       const country = region === "Canada" ? "ca" : region === "USA" ? "us" : "ca,us";
       const step = Math.max(1, Math.floor(route.length / 36));
       const points = onRoute ? route.filter((_, index) => index % step === 0).slice(0, 36) : [];
-      const anchor = points[0] ?? here ?? { lat: 43.7, lon: -79.4 };
       const asked = placeNeeds(filters, checklist);
       searchFilterPlaces({
         data: {
-          lat: anchor.lat,
-          lon: anchor.lon,
+          lat: origin.lat,
+          lon: origin.lon,
           kinds,
-          box,
           country,
           points,
         },
@@ -316,22 +336,31 @@ export function RestRouteApp() {
         .then((found) => {
           if (stopped) return;
           const onDrive = onRoute ? found.filter((stop) => nearRoute(stop, route)) : found;
-          if (onDrive.length || asked.length) setFilterHits(onDrive);
-          else setFilterHits((current) => (current.length ? current : onDrive));
+          const nearest = [...onDrive].sort(
+            (a, b) => kmBetween(origin.lat, origin.lon, a.lat, a.lon) - kmBetween(origin.lat, origin.lon, b.lat, b.lon),
+          );
+          if (nearest.length || asked.length || !onRoute) setFilterHits(nearest);
+          else setFilterHits((current) => (current.length ? current : nearest));
+          if (nearest[0]) {
+            setSelectedId((current) => (nearest.some((stop) => stop.id === current) ? current : nearest[0].id));
+          }
+          const kindLabel = asked.length ? asked.join(", ") : "stops";
           setNote(
-            onDrive.length
+            nearest.length
               ? onRoute
-                ? asked.length
-                  ? `${onDrive.length} ${asked.join(", ")} stops along this drive.`
-                  : `${onDrive.length} stops along this drive. Pick a filter to narrow them.`
-                : `${onDrive.length} ${asked.join(", ")} stops in this area.`
+                ? `${nearest.length} ${asked.length ? `${asked.join(", ")} ` : ""}stops along this drive, nearest to you first.`
+                : locateState === "ready"
+                  ? `${nearest.length} ${kindLabel} nearest to you.`
+                  : `${nearest.length} ${kindLabel} in this map area. Allow location for places nearest to you.`
               : onRoute
                 ? `No ${asked.length ? asked.join(", ") : "rest"} stops were found along this drive.`
-                : `No ${asked.join(", ")} stops were found in this map area.`,
+                : locateState === "ready"
+                  ? `No ${asked.length ? asked.join(", ") : "matching"} places were found near you. Try another filter.`
+                  : "Allow location to list the nearest stops.",
           );
         })
         .catch(() => {
-          if (!stopped) setNote("Could not load stops for that drive. Try again in a moment.");
+          if (!stopped) setNote("Could not load nearby stops. Try again in a moment.");
         })
         .finally(() => {
           if (!stopped) setFilterLoading(false);
@@ -341,7 +370,7 @@ export function RestRouteApp() {
       stopped = true;
       window.clearTimeout(timer);
     };
-  }, [filters, checklist, here, region, route, routeKey, boundsKey, evNetwork]);
+  }, [filters, checklist, here, region, route, routeKey, boundsKey, evNetwork, locateState]);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -349,6 +378,7 @@ export function RestRouteApp() {
     const pool = [...stops];
     const keep = (stop: Stop) => {
       if (hideAds && stop.sponsored) return false;
+      if (here && route.length < 2 && kmBetween(here.lat, here.lon, stop.lat, stop.lon) > 70) return false;
       if (route.length > 1 && !nearRoute(stop, route)) return false;
       if (region !== "Canada + USA" && stop.region !== region) return false;
       if (corridor !== "All highways" && stop.corridor !== "All" && stop.corridor !== corridor && !stop.highway.toLowerCase().includes(corridor.toLowerCase())) return false;
@@ -378,8 +408,13 @@ export function RestRouteApp() {
     const matched = pool.filter(keep);
     const ranked = checklist.length ? matched.filter((stop) => checklist.every((need) => stop.amenities.includes(need))) : [];
     const shown = ranked.length ? ranked : matched;
+    if (here) {
+      return [...shown].sort(
+        (a, b) => kmBetween(here.lat, here.lon, a.lat, a.lon) - kmBetween(here.lat, here.lon, b.lat, b.lon),
+      );
+    }
     return shown.sort((a, b) => relevance(b, corridor, filters, needle) - relevance(a, corridor, filters, needle) || b.rating - a.rating);
-  }, [stops, query, region, corridor, minRating, filters, favorites, hideAds, evNetwork, checklist, route, closures, tripPlan, activeIdea, filterHits]);
+  }, [stops, query, region, corridor, minRating, filters, favorites, hideAds, evNetwork, checklist, route, closures, tripPlan, activeIdea, filterHits, here]);
 
   const showRail = filters.length > 0 ||
     corridor !== "All highways" ||
@@ -500,16 +535,23 @@ export function RestRouteApp() {
 
   function useMyLocation() {
     if (!navigator.geolocation) {
+      setLocateState("denied");
       setNote("This browser cannot share your location. Type a city instead.");
       return;
     }
+    setLocateState("pending");
     navigator.geolocation.getCurrentPosition(
       (position) => {
         setHere({ lat: position.coords.latitude, lon: position.coords.longitude });
+        setLocateState("ready");
         setStartText("Current location");
-        setNote("Starting point set from this phone. A destination can be just a city.");
+        setNote("Showing the closest stops to you. Filters narrow that list.");
       },
-      () => setNote("Location was not shared. Type a city instead."),
+      () => {
+        setLocateState("denied");
+        setNote("Location was blocked. Allow it to see the nearest stops.");
+      },
+      { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 },
     );
   }
 
@@ -610,7 +652,7 @@ export function RestRouteApp() {
         <div className="flex min-h-0 flex-1 flex-col">
           <section className="shrink-0 border-b border-line bg-card px-4 py-4 sm:px-6">
             <h1 className="text-2xl font-extrabold tracking-tight text-ink">Where are you headed?</h1>
-            <p className="mt-1 text-sm text-muted">Type two places. The map draws the road, and the list shows the rest stops on that drive.</p>
+            <p className="mt-1 text-sm text-muted">Allow location for the nearest stops, or type two places to plan a drive. Filters match that list.</p>
             <TripPlanner
               startText={startText}
               destText={destText}
@@ -631,15 +673,35 @@ export function RestRouteApp() {
             />
             <div className="mt-3">
               <div className="flex items-baseline justify-between gap-3">
-                <p className="text-sm font-bold text-navy">{route.length > 1 ? "Locations on this drive" : "Locations"}</p>
-                <p className="text-xs text-muted">{filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} places`}</p>
+                <p className="text-sm font-bold text-navy">{route.length > 1 ? "Locations on this drive" : here ? "Nearest to you" : "Locations"}</p>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={useMyLocation} className="text-xs font-semibold text-teal-deep underline">
+                    {here ? "Refresh location" : "Use my location"}
+                  </button>
+                  <p className="text-xs text-muted">{filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} places`}</p>
+                </div>
               </div>
-              {filterLoading && visible.length === 0 ? (
-                <p className="mt-2 rounded-xl border border-dashed border-line px-3 py-3 text-sm text-muted">Finding locations…</p>
-              ) : visible.length === 0 ? (
+              {locateState === "pending" && !here && route.length < 2 ? (
+                <p className="mt-2 rounded-xl border border-dashed border-line px-3 py-3 text-sm text-muted">Finding your location…</p>
+              ) : filterLoading && visible.length === 0 ? (
                 <p className="mt-2 rounded-xl border border-dashed border-line px-3 py-3 text-sm text-muted">
-                  {route.length > 1 ? "No locations came back for this drive." : "No locations in this view yet."}
+                  {here ? "Finding the nearest matches…" : "Finding locations…"}
                 </p>
+              ) : visible.length === 0 ? (
+                <div className="mt-2 rounded-xl border border-dashed border-line px-3 py-3 text-sm text-muted">
+                  <p>
+                    {route.length > 1
+                      ? "No locations came back for this drive."
+                      : locateState === "denied"
+                        ? "Allow location to list the closest places for the filters you pick."
+                        : "No places matched those filters near you."}
+                  </p>
+                  {route.length < 2 ? (
+                    <button type="button" onClick={useMyLocation} className="mt-2 rounded-lg bg-teal-deep px-3 py-1.5 text-xs font-semibold text-card">
+                      Use my location
+                    </button>
+                  ) : null}
+                </div>
               ) : (
                 <ul className="mt-2 max-h-72 divide-y divide-line overflow-y-auto rounded-xl border border-line bg-paper">
                   {visible.slice(0, 40).map((stop) => (
@@ -651,7 +713,10 @@ export function RestRouteApp() {
                       >
                         <span className="min-w-0">
                           <span className="block truncate text-sm font-semibold text-ink">{stop.name}</span>
-                          <span className="block truncate text-xs text-muted">{stop.location}</span>
+                          <span className="block truncate text-xs text-muted">
+                            {here ? `${formatAway(here, stop)} · ` : ""}
+                            {stop.location}
+                          </span>
                         </span>
                         <span className="shrink-0 text-xs font-semibold text-teal-deep">{stopKind(stop)}</span>
                       </button>
@@ -804,11 +869,13 @@ export function RestRouteApp() {
           <div className="grid lg:grid-cols-[22rem_1fr]">
             <aside className="max-h-[70vh] overflow-y-auto border-b border-line bg-paper lg:max-h-[70vh] lg:border-b-0 lg:border-r">
                 <div className="flex items-center justify-between px-4 py-3">
-                  <h2 className="font-bold">{route.length > 1 ? "Stops on this drive" : filters.length ? "Recommended stops" : "Rest stops"}</h2>
+                  <h2 className="font-bold">{route.length > 1 ? "Stops on this drive" : here ? "Nearest to you" : "Rest stops"}</h2>
                   <span className="text-sm text-muted">{visible.length}</span>
                 </div>
                 <p className="px-4 pb-2 text-xs text-muted">
-                  Live gas stations, restaurants, and rest areas from the public map. A drive keeps the ones on that road. A filter narrows the list.
+                  {here && route.length < 2
+                    ? "Closest gas, food, rest areas, and other filters to this phone. Pick a filter to change the list."
+                    : "Live gas stations, restaurants, and rest areas from the public map. A drive keeps the ones on that road. A filter narrows the list."}
                   {" "}
                   <button type="button" className="underline" onClick={() => setShowPrivacy(true)}>Privacy</button>
                   {" · "}
@@ -859,6 +926,7 @@ export function RestRouteApp() {
                             )}
                             <div className="p-3">
                               <p className="font-bold">{stop.name}</p>
+                              {here ? <p className="mt-1 text-xs font-semibold text-teal-deep">{formatAway(here, stop)}</p> : null}
                               <p className="mt-1 flex items-center gap-1 text-sm text-muted">
                                 <Star className="size-3.5 fill-gold text-gold" />
                                 {stop.reviews > 0 || visit ? (
