@@ -479,14 +479,23 @@ export async function buildTripPlan(request: TripRequest): Promise<TripPlan> {
   if (request.diets.length) assumptions.push(`${request.diets.join(", ")} is preferred. Confirmed places are listed first.`);
 
   const heading = dest && dest !== start ? dest : null;
-  const [line, conditions] = await Promise.all([driveLine(start, heading), roadConditions(start, heading)]);
-  const found = unique(await placesAlong(boxesAlong(line, boxesBetween(start, heading)), request.diets, request.needs));
-  const along = found.filter((stop) => nearLine(stop, line));
-  const pool = along.length ? along : found;
+  const line = await driveLine(start, heading);
+  const wanted = request.needs.filter((need) => need && need !== "all" && need !== "saved" && need !== "open");
+  const kinds = [...new Set(wanted.length ? wanted.map((need) => (need === "clean" || need === "safety" ? "rest" : need)) : ["rest", "fuel", "food"])].slice(0, 4);
+  const { searchByKinds } = await import("./live-places.server.ts");
+  const [conditions, found] = await Promise.all([
+    Promise.race([
+      roadConditions(start, heading),
+      new Promise<TripConditions>((resolve) => {
+        setTimeout(() => resolve(emptyConditions("Weather is still loading. Stops are not waiting on it.")), 3500);
+      }),
+    ]),
+    searchByKinds(start.lat, start.lon, kinds, undefined, "ca,us", thinLine(line, 48)).catch(() => [] as Stop[]),
+  ]);
+  const along = unique(found).filter((stop) => nearLine(stop, line));
+  const pool = along.length ? along : unique(found);
   const ideas = ideasFor(pool, request.diets, start, request.needs);
-  const wanted = request.needs.filter((need) => need && need !== "all" && need !== "saved");
-  const matched = wanted.length ? pool.filter((stop) => wanted.some((need) => stop.amenities.includes(need as Amenity))) : pool;
-  const stops = (matched.length ? matched : []).slice(0, 60);
+  const stops = pool.slice(0, 60);
   if (!ideas.length) assumptions.push("Nothing new was found on the public map for that stretch.");
   if (request.needs.length) assumptions.push(`Looking for ${request.needs.join(", ")} along this drive.`);
   const path = thinLine(line);

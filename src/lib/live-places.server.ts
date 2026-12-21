@@ -317,10 +317,16 @@ async function fromApple(box: Box, token: string): Promise<Stop[]> {
 
 export async function loadLivePlaces(bounds: MapBounds): Promise<LivePlaces> {
   const box = clampBox(bounds);
+  const lat = (box.north + box.south) / 2;
+  const lon = (box.east + box.west) / 2;
   const googleKey = env("GOOGLE_MAPS_API_KEY");
   const appleToken = await appleMapsToken();
   const [osm, google, apple] = await Promise.all([
-    fromOpenStreetMap(box).catch(() => [] as Stop[]),
+    searchByKinds(lat, lon, ["rest", "fuel", "food"], box, "ca,us", [
+      { lat: box.south + (box.north - box.south) * 0.25, lon },
+      { lat, lon },
+      { lat: box.north - (box.north - box.south) * 0.25, lon },
+    ]).catch(() => [] as Stop[]),
     googleKey ? fromGoogle(box, googleKey).catch(() => [] as Stop[]) : Promise.resolve([] as Stop[]),
     appleToken ? fromApple(box, appleToken).catch(() => [] as Stop[]) : Promise.resolve([] as Stop[]),
   ]);
@@ -365,6 +371,7 @@ const ESRI_TEXT: Record<string, string> = {
   showers: "rest area",
   wifi: "cafe",
   truck: "truck stop",
+  rest: "rest area",
 };
 
 async function esriSearch(lat: number, lon: number, kind: string, query: { category?: string; text?: string }, maxKm = 30): Promise<Stop[]> {
@@ -389,6 +396,7 @@ async function esriSearch(lat: number, lon: number, kind: string, query: { categ
         if (kmBetween(lat, lon, pointLat, pointLon) > maxKm) return null;
         const address = candidate.address || query.text || kind;
         const name = address.split(",")[0]?.trim() || kind;
+        const rest = kind === "rest";
         return baseStop({
           id: `find-${kind}-${pointLat.toFixed(4)}-${pointLon.toFixed(4)}`,
           name,
@@ -396,10 +404,10 @@ async function esriSearch(lat: number, lon: number, kind: string, query: { categ
           lon: pointLon,
           location: address,
           source: "osm",
-          amenities: [kind as Amenity, "open"],
-          tags: [query.category || query.text || kind, "Live"],
+          amenities: rest ? ["open"] : [kind as Amenity, "open"],
+          tags: rest ? ["Rest area", "Live"] : [query.category || query.text || kind, "Live"],
           tip: query.category || query.text || kind,
-          highway: (query.category || query.text || kind).toUpperCase(),
+          highway: rest ? "REST AREA" : (query.category || query.text || kind).toUpperCase(),
         });
       })
       .filter((stop): stop is Stop => Boolean(stop));
@@ -446,103 +454,132 @@ function centersInBox(lat: number, lon: number, box?: { south: number; west: num
   return [{ lat: midLat, lon: midLon }];
 }
 
-const KIND_FILTER: Record<string, string> = {
-  fuel: '["amenity"="fuel"]',
-  food: '["amenity"~"^(restaurant|fast_food|cafe)$"]',
-  ev: '["amenity"="charging_station"]',
-  picnic: '["leisure"="picnic_site"]',
-  dump: '["sanitary_dump_station"="yes"]',
-  dogpark: '["leisure"="dog_park"]',
-  pet: '["leisure"="dog_park"]',
-  park: '["leisure"="park"]["name"]',
-  playground: '["leisure"="playground"]',
-  scenic: '["tourism"="viewpoint"]',
-  beach: '["natural"="beach"]',
-  showers: '["shower"="yes"]',
-  wifi: '["internet_access"]',
-  truck: '["hgv"~"yes|designated"]',
-  rv: '["tourism"="camp_site"]',
-  changing: '["changing_table"="yes"]',
-  family: '["changing_table"="yes"]',
-  accessible: '["wheelchair"="yes"]',
-  free: '["fee"="no"]',
-  clean: '["highway"~"^(rest_area|services)$"]',
-  safety: '["highway"~"^(rest_area|services)$"]',
-  open: '["highway"~"^(rest_area|services)$"]',
+const KIND_FILTER: Record<string, string[]> = {
+  rest: ['["highway"="rest_area"]', '["highway"="services"]'],
+  fuel: ['["amenity"="fuel"]'],
+  food: ['["amenity"~"^(restaurant|fast_food|cafe)$"]'],
+  ev: ['["amenity"="charging_station"]'],
+  picnic: ['["leisure"="picnic_site"]', '["tourism"="picnic_site"]'],
+  dump: ['["sanitary_dump_station"="yes"]'],
+  dogpark: ['["leisure"="dog_park"]'],
+  pet: ['["leisure"="dog_park"]'],
+  park: ['["leisure"="park"]["name"]'],
+  playground: ['["leisure"="playground"]'],
+  scenic: ['["tourism"="viewpoint"]'],
+  beach: ['["natural"="beach"]'],
+  showers: ['["shower"="yes"]'],
+  wifi: ['["internet_access"]'],
+  truck: ['["hgv"~"yes|designated"]'],
+  rv: ['["tourism"="camp_site"]', '["tourism"="caravan_site"]'],
+  changing: ['["changing_table"="yes"]'],
+  family: ['["changing_table"="yes"]'],
+  accessible: ['["wheelchair"="yes"]'],
+  free: ['["fee"="no"]'],
+  clean: ['["highway"="rest_area"]', '["highway"="services"]'],
+  safety: ['["highway"="rest_area"]', '["highway"="services"]'],
+  open: ['["highway"="rest_area"]', '["highway"="services"]'],
 };
 
-async function overpassForKinds(centers: { lat: number; lon: number }[], kinds: string[]): Promise<Stop[]> {
-  const selectors = kinds.map((kind) => KIND_FILTER[kind]).filter(Boolean);
-  if (!selectors.length || !centers.length) return [];
-  const { latPad, lonPad } = boxPad(centers);
-  const clauses = centers.flatMap((center) => {
-    const area = `(${(center.lat - latPad).toFixed(3)},${(center.lon - lonPad).toFixed(3)},${(center.lat + latPad).toFixed(3)},${(center.lon + lonPad).toFixed(3)})`;
-    return selectors.flatMap((selector) => [`node${selector}${area};`, `way${selector}${area};`]);
+function hasKind(stop: Stop, kind: string) {
+  if (kind === "rest" || kind === "clean" || kind === "safety" || kind === "open") return stop.tags.includes("Rest area");
+  return stop.amenities.includes(kind as Amenity);
+}
+
+function elementToStop(
+  element: { type: string; id: number; lat?: number; lon?: number; center?: { lat: number; lon: number }; tags?: Record<string, string> },
+  kinds: string[],
+): Stop | null {
+  const lat = element.lat ?? element.center?.lat;
+  const lon = element.lon ?? element.center?.lon;
+  const tags = element.tags || {};
+  if (lat == null || lon == null) return null;
+  const amenities = amenitiesFromTags(tags);
+  const rest = tags.highway === "rest_area" || tags.highway === "services";
+  const labels: Record<string, string> = {
+    rest: "Rest area",
+    picnic: "Picnic site",
+    fuel: "Fuel stop",
+    food: "Food stop",
+    ev: "EV charging",
+    dump: "Dump station",
+    dogpark: "Dog park",
+    pet: "Pet area",
+    park: "Park",
+    playground: "Playground",
+    scenic: "Viewpoint",
+    beach: "Beach",
+    showers: "Showers",
+    wifi: "Wi-Fi",
+    truck: "Truck stop",
+    rv: "RV stop",
+    changing: "Changing station",
+    family: "Family washroom",
+  };
+  const matched = kinds.find((kind) => (kind === "rest" ? rest : amenities.includes(kind as Amenity)));
+  const name = tags.name || tags.brand || tags.operator || (matched ? labels[matched] : "") || (rest ? "Rest area" : "Stop");
+  return baseStop({
+    id: `osm-${element.type}-${element.id}`,
+    name,
+    lat,
+    lon,
+    location: [tags["addr:city"], tags["addr:state"] || tags["addr:province"]].filter(Boolean).join(", ") || "Along the route",
+    region: regionOf(lat, lon, tags["addr:country"]),
+    highway: tags.ref || (rest ? "REST AREA" : (tags.brand || name).toUpperCase()),
+    amenities,
+    source: "osm",
+    hours: tags.opening_hours,
+    evNetwork: tags.network || tags.brand,
+    tip: [tags.brand, tags.operator, tags.phone].filter(Boolean).join(" · ") || name,
+    tags: ["Live", ...(rest ? ["Rest area"] : []), ...amenities.filter((amenity) => amenity !== "open")],
   });
-  const query = `[out:json][timeout:16];(${clauses.join("")});out center 120;`;
-  for (const url of ["https://overpass.openstreetmap.fr/api/interpreter", "https://overpass-api.de/api/interpreter", "https://overpass.osm.ch/api/interpreter"]) {
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": "RestRoute/1.0 (https://restroute.ai)" },
-        body: `data=${encodeURIComponent(query)}`,
-        signal: AbortSignal.timeout(16000),
-      });
-      if (!response.ok) continue;
-      const payload = (await response.json()) as {
-        elements?: Array<{ type: string; id: number; lat?: number; lon?: number; center?: { lat: number; lon: number }; tags?: Record<string, string> }>;
-      };
-      const stops = (payload.elements || [])
-        .map((element) => {
-          const lat = element.lat ?? element.center?.lat;
-          const lon = element.lon ?? element.center?.lon;
-          const tags = element.tags || {};
-          if (lat == null || lon == null) return null;
-          const amenities = amenitiesFromTags(tags);
-          const labels: Record<string, string> = {
-            picnic: "Picnic site",
-            fuel: "Fuel stop",
-            food: "Food stop",
-            ev: "EV charging",
-            dump: "Dump station",
-            dogpark: "Dog park",
-            pet: "Pet area",
-            park: "Park",
-            playground: "Playground",
-            scenic: "Viewpoint",
-            beach: "Beach",
-            showers: "Showers",
-            wifi: "Wi-Fi",
-            truck: "Truck stop",
-            rv: "RV stop",
-            changing: "Changing station",
-            family: "Family washroom",
-          };
-          const matched = kinds.find((kind) => amenities.includes(kind as Amenity));
-          const name = tags.name || tags.brand || tags.operator || (matched ? labels[matched] : "") || "Stop";
-          return baseStop({
-            id: `osm-${element.type}-${element.id}`,
-            name,
-            lat,
-            lon,
-            location: [tags["addr:city"], tags["addr:state"] || tags["addr:province"]].filter(Boolean).join(", ") || "Along the route",
-            region: regionOf(lat, lon, tags["addr:country"]),
-            highway: tags.ref || (tags.brand || name).toUpperCase(),
-            amenities,
-            source: "osm",
-            hours: tags.opening_hours,
-            evNetwork: tags.network || tags.brand,
-            tip: [tags.brand, tags.operator, tags.phone].filter(Boolean).join(" \u00b7 ") || name,
-            tags: ["Live", ...amenities.filter((amenity) => amenity !== "open")],
-          });
-        })
-        .filter((stop): stop is Stop => Boolean(stop));
-      if (stops.length) return stops;
-    } catch {
-      continue;
+}
+
+async function overpassAt(center: { lat: number; lon: number }, kinds: string[]): Promise<Stop[]> {
+  const selectors = kinds.flatMap((kind) => KIND_FILTER[kind] || []);
+  if (!selectors.length) return [];
+  const latPad = 0.28;
+  const lonPad = 0.38;
+  const area = `(${(center.lat - latPad).toFixed(3)},${(center.lon - lonPad).toFixed(3)},${(center.lat + latPad).toFixed(3)},${(center.lon + lonPad).toFixed(3)})`;
+  const clauses = selectors.flatMap((selector) => [`node${selector}${area};`, `way${selector}${area};`]);
+  const query = `[out:json][timeout:8];(${clauses.join("")});out center 20;`;
+  const response = await fetch("https://overpass.openstreetmap.fr/api/interpreter", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": "RestRoute/1.0 (https://restroute.ai)" },
+    body: `data=${encodeURIComponent(query)}`,
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) return [];
+  const payload = (await response.json()) as {
+    elements?: Array<{ type: string; id: number; lat?: number; lon?: number; center?: { lat: number; lon: number }; tags?: Record<string, string> }>;
+  };
+  return (payload.elements || [])
+    .map((element) => elementToStop(element, kinds))
+    .filter((stop): stop is Stop => Boolean(stop))
+    .filter((stop) => kmBetween(center.lat, center.lon, stop.lat, stop.lon) <= 45);
+}
+
+function pickSpread(group: Stop[]) {
+  const rest = group.filter((stop) => stop.tags.includes("Rest area")).slice(0, 3);
+  const fuel = group.filter((stop) => stop.amenities.includes("fuel") && !rest.some((item) => item.id === stop.id)).slice(0, 3);
+  const other = group.filter((stop) => !rest.some((item) => item.id === stop.id) && !fuel.some((item) => item.id === stop.id)).slice(0, 4);
+  return [...rest, ...fuel, ...other];
+}
+
+async function overpassForKinds(centers: { lat: number; lon: number }[], kinds: string[]): Promise<Stop[]> {
+  if (!kinds.length || !centers.length) return [];
+  const groups = await Promise.all(centers.slice(0, 5).map((center) => overpassAt(center, kinds).catch(() => [] as Stop[])));
+  const seen = new Set<string>();
+  const merged: Stop[] = [];
+  for (const group of groups) {
+    let kept = 0;
+    for (const stop of pickSpread(group)) {
+      if (seen.has(stop.id) || kept >= 8) continue;
+      seen.add(stop.id);
+      merged.push(stop);
+      kept += 1;
     }
   }
-  return [];
+  return merged;
 }
 
 export async function searchByKinds(
@@ -553,34 +590,35 @@ export async function searchByKinds(
   country = "ca,us",
   points: { lat: number; lon: number }[] = [],
 ): Promise<Stop[]> {
-  const chosen = kinds.filter((kind) => KIND_FILTER[kind] || ESRI_TEXT[kind]).slice(0, 4);
+  const requested = kinds.filter((kind) => KIND_FILTER[kind] || ESRI_TEXT[kind]).slice(0, 4);
+  const chosen = requested.length ? requested : points.length > 1 ? ["rest", "fuel", "food"] : [];
   if (!chosen.length) return [];
-  const centers = points.length > 1 ? stopsAlong(points) : centersInBox(lat, lon, box);
+  const centers = (points.length > 1 ? stopsAlong(points) : centersInBox(lat, lon, box)).slice(0, 5);
   const fromMap = await overpassForKinds(centers, chosen);
-  const needed = chosen.filter((kind) => !fromMap.some((stop) => stop.amenities.includes(kind as Amenity) || stop.tags.includes(kind)));
-  const fallback = needed.length
-    ? (
-        await Promise.all(
-          needed.slice(0, 2).flatMap((kind) =>
-            centers.slice(0, 4).map(async (center) => {
-              const category = ESRI_CATEGORY[kind];
-              const found = category ? await esriSearch(center.lat, center.lon, kind, { category }, 45) : [];
-              return found.length ? found : esriSearch(center.lat, center.lon, kind, { text: ESRI_TEXT[kind] || kind }, 45);
-            }),
-          ),
-        )
-      ).flat()
-    : [];
+  const needed = chosen.filter((kind) => !fromMap.some((stop) => hasKind(stop, kind)));
+  const fallback =
+    fromMap.length < 3 && needed.length
+      ? (
+          await Promise.all(
+            needed.slice(0, 2).flatMap((kind) =>
+              centers.slice(0, 3).map(async (center) => {
+                const category = ESRI_CATEGORY[kind];
+                const found = category ? await esriSearch(center.lat, center.lon, kind, { category }, 30) : [];
+                return found.length ? found : esriSearch(center.lat, center.lon, kind, { text: ESRI_TEXT[kind] || kind }, 30);
+              }),
+            ),
+          )
+        ).flat()
+      : [];
   const seen = new Set<string>();
   return [...fromMap, ...fallback]
     .filter((stop) => {
       if (country === "ca" && stop.region !== "Canada") return false;
       if (country === "us" && stop.region !== "USA") return false;
       if (stop.region !== "Canada" && stop.region !== "USA") return false;
-      const key = stop.id;
-      if (seen.has(key)) return false;
-      seen.add(key);
+      if (seen.has(stop.id)) return false;
+      seen.add(stop.id);
       return true;
     })
-    .slice(0, 80);
+    .slice(0, 60);
 }

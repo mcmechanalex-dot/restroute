@@ -62,6 +62,54 @@ function relevance(stop: Stop, corridor: string, filters: FilterId[], needle: st
   return score;
 }
 
+function placeNeeds(filters: FilterId[], checklist: Amenity[]) {
+  const kinds = [
+    ...filters.flatMap((id) => {
+      if (id === "all" || id === "saved") return [];
+      if (id === "clean" || id === "safety" || id === "open") return ["rest"];
+      return [id];
+    }),
+    ...checklist.filter((id) => id !== "open"),
+  ];
+  return [...new Set(kinds)].slice(0, 4);
+}
+
+function searchKinds(filters: FilterId[], checklist: Amenity[], onRoute: boolean, evNetwork: string) {
+  const kinds = placeNeeds(filters, checklist);
+  if (evNetwork !== "All EV networks" && !kinds.includes("ev")) kinds.push("ev");
+  if (kinds.length) return kinds.slice(0, 4);
+  return ["rest", "fuel", "food"];
+}
+
+function stopKind(stop: Stop) {
+  if (stop.tags?.includes("Rest area") || stop.highway === "REST AREA") return "Rest area";
+  const labels: [Amenity, string][] = [
+    ["fuel", "Fuel"],
+    ["food", "Food"],
+    ["ev", "EV charging"],
+    ["picnic", "Picnic"],
+    ["dump", "Sanidump"],
+    ["dogpark", "Dog park"],
+    ["pet", "Pet area"],
+    ["showers", "Showers"],
+    ["truck", "Truck"],
+    ["rv", "RV"],
+    ["park", "Park"],
+    ["beach", "Beach"],
+  ];
+  return labels.find(([id]) => stop.amenities.includes(id))?.[1] || "Stop";
+}
+
+function nearRoute(stop: Stop, route: { lat: number; lon: number }[]) {
+  if (route.length < 2) return true;
+  const step = Math.max(1, Math.floor(route.length / 70));
+  for (let index = 0; index < route.length; index += step) {
+    if (kmBetween(route[index].lat, route[index].lon, stop.lat, stop.lon) <= 80) return true;
+  }
+  const last = route[route.length - 1];
+  return kmBetween(last.lat, last.lon, stop.lat, stop.lon) <= 80;
+}
+
 export function RestRouteApp() {
   const [view, setView] = useState<View>("explore");
   const [query, setQuery] = useState("");
@@ -146,10 +194,14 @@ export function RestRouteApp() {
   }, []);
 
   const stops = useMemo(() => {
-    const base = live.length ? live : SEED_STOPS;
-    const extras = added.filter((stop) => !base.some((item) => item.id === stop.id));
-    const hits = filterHits.filter((stop) => !base.some((item) => item.id === stop.id) && !extras.some((item) => item.id === stop.id));
-    return [...extras, ...hits, ...base];
+    const seen = new Set<string>();
+    const merged: Stop[] = [];
+    for (const stop of [...filterHits, ...live, ...added, ...SEED_STOPS]) {
+      if (seen.has(stop.id)) continue;
+      seen.add(stop.id);
+      merged.push(stop);
+    }
+    return merged;
   }, [added, live, filterHits]);
 
   useEffect(() => {
@@ -222,59 +274,86 @@ export function RestRouteApp() {
     };
   }, [here]);
 
+  const routeKey = route.length > 1 ? `${route.length}:${route[0].lat.toFixed(2)},${route[0].lon.toFixed(2)}:${route[route.length - 1].lat.toFixed(2)},${route[route.length - 1].lon.toFixed(2)}` : "";
+  const boundsKey =
+    routeKey || !mapBounds
+      ? ""
+      : [mapBounds.south, mapBounds.west, mapBounds.north, mapBounds.east].map((value) => value.toFixed(1)).join(",");
+
   useEffect(() => {
-    const kinds = filters.filter((id) => !["all", "saved", "clean", "safety", "open"].includes(id));
+    const onRoute = route.length > 1;
+    const kinds = searchKinds(filters, checklist, onRoute, evNetwork);
     if (!kinds.length) {
-      setFilterHits([]);
       setFilterLoading(false);
       return;
     }
     let stopped = false;
-    const box = mapBounds ?? {
-      south: (here?.lat ?? 43.7) - 0.6,
-      north: (here?.lat ?? 43.7) + 0.6,
-      west: (here?.lon ?? -79.4) - 0.8,
-      east: (here?.lon ?? -79.4) + 0.8,
-    };
-    const country = region === "Canada" ? "ca" : region === "USA" ? "us" : "ca,us";
-    const step = Math.max(1, Math.floor(route.length / 24));
-    const points = route.length > 1 ? route.filter((_, index) => index % step === 0).slice(0, 24) : [];
     setFilterLoading(true);
-    searchFilterPlaces({
-      data: {
-        lat: (box.north + box.south) / 2,
-        lon: (box.east + box.west) / 2,
-        kinds,
-        box,
-        country,
-        points,
-      },
-    })
-      .then((found) => {
-        if (!stopped) setFilterHits(found);
+    const timer = window.setTimeout(() => {
+      const box = onRoute
+        ? undefined
+        : mapBounds ?? {
+            south: (here?.lat ?? 43.7) - 0.6,
+            north: (here?.lat ?? 43.7) + 0.6,
+            west: (here?.lon ?? -79.4) - 0.8,
+            east: (here?.lon ?? -79.4) + 0.8,
+          };
+      const country = region === "Canada" ? "ca" : region === "USA" ? "us" : "ca,us";
+      const step = Math.max(1, Math.floor(route.length / 36));
+      const points = onRoute ? route.filter((_, index) => index % step === 0).slice(0, 36) : [];
+      const anchor = points[0] ?? here ?? { lat: 43.7, lon: -79.4 };
+      const asked = placeNeeds(filters, checklist);
+      searchFilterPlaces({
+        data: {
+          lat: anchor.lat,
+          lon: anchor.lon,
+          kinds,
+          box,
+          country,
+          points,
+        },
       })
-      .catch(() => {
-        if (!stopped) setFilterHits([]);
-      })
-      .finally(() => {
-        if (!stopped) setFilterLoading(false);
-      });
+        .then((found) => {
+          if (stopped) return;
+          const onDrive = onRoute ? found.filter((stop) => nearRoute(stop, route)) : found;
+          if (onDrive.length || asked.length) setFilterHits(onDrive);
+          else setFilterHits((current) => (current.length ? current : onDrive));
+          setNote(
+            onDrive.length
+              ? onRoute
+                ? asked.length
+                  ? `${onDrive.length} ${asked.join(", ")} stops along this drive.`
+                  : `${onDrive.length} stops along this drive. Pick a filter to narrow them.`
+                : `${onDrive.length} ${asked.join(", ")} stops in this area.`
+              : onRoute
+                ? `No ${asked.length ? asked.join(", ") : "rest"} stops were found along this drive.`
+                : `No ${asked.join(", ")} stops were found in this map area.`,
+          );
+        })
+        .catch(() => {
+          if (!stopped) setNote("Could not load stops for that drive. Try again in a moment.");
+        })
+        .finally(() => {
+          if (!stopped) setFilterLoading(false);
+        });
+    }, 250);
     return () => {
       stopped = true;
+      window.clearTimeout(timer);
     };
-  }, [filters, here, mapBounds, region, route]);
+  }, [filters, checklist, here, region, route, routeKey, boundsKey, evNetwork]);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const placeFilters = filters.filter((id) => !["all", "saved", "clean", "safety", "open"].includes(id));
-    const sourced = stops.filter((stop) => stop.source);
-    const pool = placeFilters.length ? [...sourced] : [...stops];
+    const pool = [...stops];
     const keep = (stop: Stop) => {
       if (hideAds && stop.sponsored) return false;
+      if (route.length > 1 && !nearRoute(stop, route)) return false;
       if (region !== "Canada + USA" && stop.region !== region) return false;
       if (corridor !== "All highways" && stop.corridor !== "All" && stop.corridor !== corridor && !stop.highway.toLowerCase().includes(corridor.toLowerCase())) return false;
       if (minRating > 0 && stop.rating > 0 && stop.rating < minRating) return false;
-      if (evNetwork !== "All EV networks" && stop.evNetwork !== evNetwork) return false;
+      if (evNetwork !== "All EV networks" && !stop.amenities.includes("ev")) return false;
       if (filters.includes("saved") && !favorites.includes(stop.id)) return false;
       if (filters.includes("clean") && stop.clean > 0 && stop.clean < 4) return false;
       if (filters.includes("safety") && stop.safety > 0 && stop.safety < 4) return false;
@@ -293,12 +372,13 @@ export function RestRouteApp() {
         });
         if (!hit) return false;
       }
-      if (checklist.some((need) => !stop.amenities.includes(need))) return false;
       if (!needle) return true;
       return `${stop.name} ${stop.location} ${stop.highway} ${stop.corridor} ${(stop.tags || []).join(" ")} ${stop.tip || ""}`.toLowerCase().includes(needle);
     };
     const matched = pool.filter(keep);
-    return matched.sort((a, b) => relevance(b, corridor, filters, needle) - relevance(a, corridor, filters, needle) || b.rating - a.rating);
+    const ranked = checklist.length ? matched.filter((stop) => checklist.every((need) => stop.amenities.includes(need))) : [];
+    const shown = ranked.length ? ranked : matched;
+    return shown.sort((a, b) => relevance(b, corridor, filters, needle) - relevance(a, corridor, filters, needle) || b.rating - a.rating);
   }, [stops, query, region, corridor, minRating, filters, favorites, hideAds, evNetwork, checklist, route, closures, tripPlan, activeIdea, filterHits]);
 
   const showRail = filters.length > 0 ||
@@ -435,18 +515,29 @@ export function RestRouteApp() {
 
   async function suggestTrip() {
     setPlanning(true);
+    const needs = placeNeeds(filters, checklist);
     try {
       const next = await planTrip({
-        data: { startText, destText, startPoint: here, diets },
+        data: { startText, destText, startPoint: here, diets, needs },
       });
       setTripPlan(next);
       setActiveIdea(null);
-      if (next.path.length > 1) setRoute(next.path);
-      const first = next.stops[0] || next.ideas[0]?.stops[0];
-      if (first) setSelectedId(first.id);
+      const line = next.path?.length ? next.path : next.line;
+      if (line.length > 1) setRoute(line);
+      const along = (next.stops?.length ? next.stops : next.ideas.flatMap((idea) => idea.stops)).filter((stop) =>
+        line.length > 1 ? nearRoute(stop, line) : true,
+      );
+      if (along.length) {
+        setFilterHits(along);
+        setSelectedId(along[0].id);
+      }
       setNote(
-        next.path.length
-          ? `The driving path is on the map. ${next.stops.length} stops are along it.`
+        line.length > 1
+          ? along.length
+            ? `${along.length} stops are on this drive${needs.length ? ` for ${needs.join(", ")}` : ""}.`
+            : needs.length
+              ? `Driving route is on the map. Looking for ${needs.join(", ")} along it.`
+              : "The driving path is on the map."
           : next.ideas[0]
             ? `${next.ideas[0].title} is ready.`
             : next.assumptions[0] || "No stops found.",
@@ -538,6 +629,37 @@ export function RestRouteApp() {
                 if (idea?.stops[0]) setSelectedId(idea.stops[0].id);
               }}
             />
+            <div className="mt-3">
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="text-sm font-bold text-navy">{route.length > 1 ? "Locations on this drive" : "Locations"}</p>
+                <p className="text-xs text-muted">{filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} places`}</p>
+              </div>
+              {filterLoading && visible.length === 0 ? (
+                <p className="mt-2 rounded-xl border border-dashed border-line px-3 py-3 text-sm text-muted">Finding locations…</p>
+              ) : visible.length === 0 ? (
+                <p className="mt-2 rounded-xl border border-dashed border-line px-3 py-3 text-sm text-muted">
+                  {route.length > 1 ? "No locations came back for this drive." : "No locations in this view yet."}
+                </p>
+              ) : (
+                <ul className="mt-2 max-h-72 divide-y divide-line overflow-y-auto rounded-xl border border-line bg-paper">
+                  {visible.slice(0, 40).map((stop) => (
+                    <li key={stop.id}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(stop.id)}
+                        className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left ${selectedId === stop.id ? "bg-mint" : ""}`}
+                      >
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-semibold text-ink">{stop.name}</span>
+                          <span className="block truncate text-xs text-muted">{stop.location}</span>
+                        </span>
+                        <span className="shrink-0 text-xs font-semibold text-teal-deep">{stopKind(stop)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </section>
 
           <section className="shrink-0 border-b border-line bg-card px-3 py-3 sm:px-5">
@@ -634,7 +756,7 @@ export function RestRouteApp() {
                 />
               </label>
               {route.length ? (
-                <button type="button" onClick={() => { setRoute([]); setNote("Route cleared."); }} className="h-9 rounded-full border border-line px-3 text-sm">
+                <button type="button" onClick={() => { setRoute([]); setFilterHits([]); setNote("Route cleared."); }} className="h-9 rounded-full border border-line px-3 text-sm">
                   Clear route
                 </button>
               ) : null}
@@ -682,11 +804,11 @@ export function RestRouteApp() {
           <div className="grid lg:grid-cols-[22rem_1fr]">
             <aside className="max-h-[70vh] overflow-y-auto border-b border-line bg-paper lg:max-h-[70vh] lg:border-b-0 lg:border-r">
                 <div className="flex items-center justify-between px-4 py-3">
-                  <h2 className="font-bold">{filters.length ? "Recommended stops" : "Rest stops"}</h2>
+                  <h2 className="font-bold">{route.length > 1 ? "Stops on this drive" : filters.length ? "Recommended stops" : "Rest stops"}</h2>
                   <span className="text-sm text-muted">{visible.length}</span>
                 </div>
                 <p className="px-4 pb-2 text-xs text-muted">
-                  With a route on the map, a filter looks about every 40 km along that drive. Without a route, it uses the area on the map.
+                  Live gas stations, restaurants, and rest areas from the public map. A drive keeps the ones on that road. A filter narrows the list.
                   {" "}
                   <button type="button" className="underline" onClick={() => setShowPrivacy(true)}>Privacy</button>
                   {" · "}
@@ -707,10 +829,14 @@ export function RestRouteApp() {
                     </div>
                   ) : null}
                   {filterLoading && visible.length === 0 ? (
-                    <p className="rounded-card border border-dashed border-line bg-card p-4 text-sm text-muted">Loading places for the filters you chose.</p>
+                    <p className="rounded-card border border-dashed border-line bg-card p-4 text-sm text-muted">
+                      {route.length > 1 ? "Finding places along this drive…" : "Loading places for the filters you chose."}
+                    </p>
                   ) : visible.length === 0 ? (
                     <p className="rounded-card border border-dashed border-line bg-card p-4 text-sm text-muted">
-                      No matching places in this map view. Move the map, or switch between Canada and the USA.
+                      {route.length > 1
+                        ? "No places came back for this drive. Try another city, or pick a different filter."
+                        : "No matching places in this map view. Move the map, or switch between Canada and the USA."}
                     </p>
                   ) : (
                     visible.map((stop) => {
