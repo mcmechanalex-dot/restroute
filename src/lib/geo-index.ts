@@ -1,3 +1,4 @@
+// Geohash cells used to fetch and rank the nearest places.
 const BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz";
 
 export type CellBox = {
