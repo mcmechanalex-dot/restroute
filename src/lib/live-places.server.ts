@@ -1,6 +1,7 @@
 import { kmBetween, type Amenity, type Region, type Stop } from "@/data/stops";
 import { appleMapsConfigured, appleMapsToken } from "@/lib/apple-maps-token.server";
 import { env } from "@/lib/env.server";
+import { GeoIndex, decodeGeohash, geohashRing } from "@/lib/geo-index";
 import type { LivePlaces, MapBounds } from "@/lib/live-places";
 
 type Box = MapBounds;
@@ -568,18 +569,18 @@ function pickSpread(group: Stop[]) {
 async function overpassForKinds(centers: { lat: number; lon: number }[], kinds: string[]): Promise<Stop[]> {
   if (!kinds.length || !centers.length) return [];
   const groups = await Promise.all(centers.slice(0, 5).map((center) => overpassAt(center, kinds).catch(() => [] as Stop[])));
+  const index = new GeoIndex<Stop>();
+  for (const group of groups) index.addAll(group);
   const seen = new Set<string>();
   const merged: Stop[] = [];
-  for (const group of groups) {
-    let kept = 0;
-    for (const stop of pickSpread(group)) {
-      if (seen.has(stop.id) || kept >= 8) continue;
+  for (const center of centers.slice(0, 5)) {
+    for (const stop of index.nearest(center.lat, center.lon, 8, 45, kmBetween)) {
+      if (seen.has(stop.id)) continue;
       seen.add(stop.id);
       merged.push(stop);
-      kept += 1;
     }
   }
-  return merged;
+  return merged.length ? merged : groups.flatMap((group) => pickSpread(group));
 }
 
 async function overpassNear(center: { lat: number; lon: number }, kinds: string[], radiusKm: number): Promise<Stop[]> {
@@ -606,35 +607,87 @@ async function overpassNear(center: { lat: number; lon: number }, kinds: string[
     .sort((a, b) => kmBetween(center.lat, center.lon, a.lat, a.lon) - kmBetween(center.lat, center.lon, b.lat, b.lon));
 }
 
-function dedupeNear(origin: { lat: number; lon: number }, stops: Stop[], country: string) {
-  const seen = new Set<string>();
-  return stops
-    .filter((stop) => {
-      if (country === "ca" && stop.region !== "Canada") return false;
-      if (country === "us" && stop.region !== "USA") return false;
-      if (stop.region !== "Canada" && stop.region !== "USA") return false;
-      if (kmBetween(origin.lat, origin.lon, stop.lat, stop.lon) > 70) return false;
-      if (seen.has(stop.id)) return false;
-      seen.add(stop.id);
-      return true;
-    })
-    .sort((a, b) => kmBetween(origin.lat, origin.lon, a.lat, a.lon) - kmBetween(origin.lat, origin.lon, b.lat, b.lon))
-    .slice(0, 40);
+const CELL_TTL_MS = 8 * 60 * 1000;
+const cellCache = new Map<string, { at: number; stops: Stop[] }>();
+
+function cellKey(cell: string, kinds: string[]) {
+  return `${cell}|${[...kinds].sort().join(",")}`;
+}
+
+function cellContains(cell: string, lat: number, lon: number) {
+  const box = decodeGeohash(cell);
+  return lat >= box.south && lat <= box.north && lon >= box.west && lon <= box.east;
+}
+
+async function overpassCells(cells: string[], kinds: string[]): Promise<Stop[]> {
+  const selectors = kinds.flatMap((kind) => KIND_FILTER[kind] || []);
+  if (!selectors.length || !cells.length) return [];
+  const groups = cells.map((cell, index) => {
+    const box = decodeGeohash(cell);
+    const bbox = `(${box.south.toFixed(5)},${box.west.toFixed(5)},${box.north.toFixed(5)},${box.east.toFixed(5)})`;
+    const body = selectors.flatMap((selector) => [`node${selector}${bbox};`, `way${selector}${bbox};`]).join("");
+    return `(${body})->.c${index};.c${index} out center 25;`;
+  });
+  const query = `[out:json][timeout:14];${groups.join("")}`;
+  const response = await fetch("https://overpass.openstreetmap.fr/api/interpreter", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": "RestRoute/1.0 (https://restroute.ai)" },
+    body: `data=${encodeURIComponent(query)}`,
+    signal: AbortSignal.timeout(14000),
+  });
+  if (!response.ok) throw new Error("cell index unavailable");
+  const payload = (await response.json()) as {
+    elements?: Array<{ type: string; id: number; lat?: number; lon?: number; center?: { lat: number; lon: number }; tags?: Record<string, string> }>;
+  };
+  return (payload.elements || []).map((element) => elementToStop(element, kinds)).filter((stop): stop is Stop => Boolean(stop));
+}
+
+async function loadGeohashCells(cells: string[], kinds: string[]): Promise<Stop[]> {
+  const now = Date.now();
+  const missing: string[] = [];
+  const stops: Stop[] = [];
+  for (const cell of cells) {
+    const hit = cellCache.get(cellKey(cell, kinds));
+    if (hit && now - hit.at < CELL_TTL_MS) stops.push(...hit.stops);
+    else missing.push(cell);
+  }
+  const chunks: string[][] = [];
+  for (let index = 0; index < missing.length; index += 8) chunks.push(missing.slice(index, index + 8));
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      let found: Stop[] = [];
+      try {
+        found = await overpassCells(chunk, kinds);
+      } catch {
+        return;
+      }
+      const buckets = new Map<string, Stop[]>(chunk.map((cell) => [cell, []]));
+      for (const stop of found) {
+        const owner = chunk.find((cell) => cellContains(cell, stop.lat, stop.lon));
+        if (owner) buckets.get(owner)?.push(stop);
+        stops.push(stop);
+      }
+      const stamped = Date.now();
+      for (const [cell, list] of buckets) cellCache.set(cellKey(cell, kinds), { at: stamped, stops: list });
+    }),
+  );
+  return stops;
 }
 
 async function searchNearest(lat: number, lon: number, kinds: string[], country: string): Promise<Stop[]> {
   const origin = { lat, lon };
-  let fromMap = await overpassNear(origin, kinds, 12).catch(() => [] as Stop[]);
-  if (fromMap.length >= 30) {
-    const tighter = await overpassNear(origin, kinds, 5).catch(() => [] as Stop[]);
-    if (tighter.length >= 3) fromMap = tighter;
-  } else if (fromMap.length < 5) {
-    const wider = await overpassNear(origin, kinds, 40).catch(() => [] as Stop[]);
-    if (wider.length) fromMap = wider;
+  const index = new GeoIndex<Stop>();
+  index.addAll(await loadGeohashCells(geohashRing(lat, lon, 5, 1), kinds).catch(() => [] as Stop[]));
+  let ranked = index.nearest(lat, lon, 40, 25, kmBetween, (stop) => inCountry(stop, country));
+  if (ranked.length < 5) {
+    index.addAll(await loadGeohashCells(geohashRing(lat, lon, 5, 2), kinds).catch(() => [] as Stop[]));
+    ranked = index.nearest(lat, lon, 40, 40, kmBetween, (stop) => inCountry(stop, country));
   }
-  const needed = kinds.filter((kind) => !fromMap.some((stop) => hasKind(stop, kind)));
+  if (ranked.length >= 4) return ranked;
+  const wide = await overpassNear(origin, kinds, 40).catch(() => [] as Stop[]);
+  const needed = kinds.filter((kind) => !ranked.some((stop) => hasKind(stop, kind)) && !wide.some((stop) => hasKind(stop, kind)));
   const fallback =
-    fromMap.length < 4 && needed.length
+    needed.length
       ? (
           await Promise.all(
             needed.slice(0, 2).map(async (kind) => {
@@ -645,7 +698,14 @@ async function searchNearest(lat: number, lon: number, kinds: string[], country:
           )
         ).flat()
       : [];
-  return dedupeNear(origin, [...fromMap, ...fallback], country);
+  index.addAll([...wide, ...fallback]);
+  return index.nearest(lat, lon, 40, 70, kmBetween, (stop) => inCountry(stop, country));
+}
+
+function inCountry(stop: Stop, country: string) {
+  if (country === "ca") return stop.region === "Canada";
+  if (country === "us") return stop.region === "USA";
+  return stop.region === "Canada" || stop.region === "USA";
 }
 
 export async function searchByKinds(

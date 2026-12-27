@@ -20,6 +20,7 @@ import { RateDialog } from "@/components/rate-dialog";
 import { AdvertiseDialog } from "@/components/advertise-dialog";
 import { Dashboard } from "@/components/dashboard";
 import { TripPlanner } from "@/components/trip-planner";
+import { cellsCovered } from "@/lib/geo-index";
 import { checkWeather, planTrip, type DietId, type TripConditions, type TripPlan } from "@/lib/trip-plan";
 
 type View = "explore" | "business" | "revenue";
@@ -345,12 +346,13 @@ export function RestRouteApp() {
             setSelectedId((current) => (nearest.some((stop) => stop.id === current) ? current : nearest[0].id));
           }
           const kindLabel = asked.length ? asked.join(", ") : "stops";
+          const cells = nearest.length ? cellsCovered(nearest) : 0;
           setNote(
             nearest.length
               ? onRoute
                 ? `${nearest.length} ${asked.length ? `${asked.join(", ")} ` : ""}stops along this drive, nearest to you first.`
                 : locateState === "ready"
-                  ? `${nearest.length} ${kindLabel} nearest to you.`
+                  ? `${nearest.length} ${kindLabel} nearest to you, from ${cells} map ${cells === 1 ? "cell" : "cells"}.`
                   : `${nearest.length} ${kindLabel} in this map area. Allow location for places nearest to you.`
               : onRoute
                 ? `No ${asked.length ? asked.join(", ") : "rest"} stops were found along this drive.`
@@ -874,7 +876,7 @@ export function RestRouteApp() {
                 </div>
                 <p className="px-4 pb-2 text-xs text-muted">
                   {here && route.length < 2
-                    ? "Closest gas, food, rest areas, and other filters to this phone. Pick a filter to change the list."
+                    ? "The map is split into cells around this phone. Filters keep the closest match in those cells."
                     : "Live gas stations, restaurants, and rest areas from the public map. A drive keeps the ones on that road. A filter narrows the list."}
                   {" "}
                   <button type="button" className="underline" onClick={() => setShowPrivacy(true)}>Privacy</button>
