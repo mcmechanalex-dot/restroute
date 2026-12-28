@@ -49,8 +49,8 @@ export function StopMap({
       if (cancelled || !node || mapRef.current) return;
       const map = L.map(node, { zoomControl: false }).setView([43.7, -79.4], 8);
       L.control.zoom({ position: "bottomright" }).addTo(map);
-      L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-        attribution: "&copy; OpenStreetMap &copy; CARTO",
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+        attribution: "Tiles &copy; Esri",
         maxZoom: 18,
       }).addTo(map);
       map.on("moveend", () => {
