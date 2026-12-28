@@ -21,7 +21,6 @@ import { RateDialog } from "@/components/rate-dialog";
 import { AdvertiseDialog } from "@/components/advertise-dialog";
 import { Dashboard } from "@/components/dashboard";
 import { PrivacyCopy, TermsCopy } from "@/components/legal-notices";
-import { cellsCovered } from "@/lib/geo-index";
 import { placePhoto } from "@/lib/place-photo";
 import { recentCheckAt, reviewClock } from "@/lib/review-time";
 import { restPhrase } from "@/lib/rest-words";
@@ -430,25 +429,15 @@ export function RestRouteApp() {
             setSelectedId((current) => (nearest.some((stop) => stop.id === current) ? current : nearest[0].id));
           }
           const placeName = lookAt?.label.split(",")[0];
-          const kindLabel = asked.length ? asked.join(", ") : "stops";
-          const cells = nearest.length ? cellsCovered(nearest) : 0;
-          setNote(
-            nearest.length
-              ? onRoute
-                ? `${nearest.length} ${asked.length ? `${asked.join(", ")} ` : ""}stops along this drive, nearest to you first.`
-                : placeName
-                  ? `${nearest.length} ${kindLabel} near ${placeName}.`
-                  : locateState === "ready"
-                    ? `${nearest.length} ${kindLabel} nearest to you, from ${cells} map ${cells === 1 ? "cell" : "cells"}.`
-                    : `${nearest.length} ${kindLabel} in this map area. Allow location for places nearest to you.`
-              : onRoute
-                ? `No ${asked.length ? asked.join(", ") : "rest"} stops were found along this drive.`
-                : placeName
-                  ? `No ${asked.length ? asked.join(", ") : "matching"} places were found near ${placeName}.`
-                  : locateState === "ready"
-                    ? `No ${asked.length ? asked.join(", ") : "matching"} places were found near you. Try another filter.`
-                    : "Allow location to list the nearest stops.",
-          );
+          if (!nearest.length) {
+            setNote(
+              onRoute
+                ? "No stops were found along this drive."
+                : placeName && placeName !== "You"
+                  ? `No matching places were found near ${placeName}.`
+                  : "No matching places were found near you.",
+            );
+          }
         })
         .catch(() => {
           if (!stopped) setNote("Could not load nearby stops. Try again in a moment.");
@@ -471,12 +460,28 @@ export function RestRouteApp() {
       if (near && kmBetween(near.lat, near.lon, stop.lat, stop.lon) > 70) return false;
       if (route.length > 1 && !nearRoute(stop, route)) return false;
       if (region !== "Canada + USA" && stop.region !== region) return false;
-      if (corridor !== "All highways" && stop.corridor !== "All" && stop.corridor !== corridor && !stop.highway.toLowerCase().includes(corridor.toLowerCase())) return false;
-      if (minRating > 0 && stop.rating > 0 && stop.rating < minRating) return false;
-      if (evNetwork !== "All EV networks" && !stop.amenities.includes("ev")) return false;
+      if (corridor !== "All highways") {
+        const highway = `${stop.corridor} ${stop.highway} ${stop.name} ${stop.location}`.toLowerCase();
+        if (!highway.includes(corridor.toLowerCase())) return false;
+      }
+      if (minRating > 0 && stop.rating < minRating) return false;
+      if (evNetwork !== "All EV networks") {
+        const listed = `${stop.evNetwork || ""} ${stop.name}`.toLowerCase();
+        const wanted = evNetwork.toLowerCase();
+        const brandHit = wanted.startsWith("tesla")
+          ? listed.includes("tesla")
+          : wanted.startsWith("petro")
+            ? listed.includes("petro")
+            : wanted === "flo"
+              ? /(^|[^a-z])flo([^a-z]|$)/.test(listed)
+              : wanted === "evgo"
+                ? listed.includes("evgo")
+                : listed.includes(wanted);
+        if (!stop.amenities.includes("ev") || !brandHit) return false;
+      }
       if (filters.includes("saved") && !favorites.includes(stop.id)) return false;
-      if (filters.includes("clean") && stop.clean > 0 && stop.clean < 4) return false;
-      if (filters.includes("safety") && stop.safety > 0 && stop.safety < 4) return false;
+      if (filters.includes("clean") && stop.clean < 4) return false;
+      if (filters.includes("safety") && stop.safety < 4) return false;
       if (filters.includes("food") && diets.length && !diets.every((diet) => stop.diets?.includes(diet))) return false;
       if (filters.includes("open")) {
         const siteClosed = closures.some((item) => item.id === stop.id && item.what === "Whole site" && freshClosure(item));
@@ -529,7 +534,17 @@ export function RestRouteApp() {
   const ratingTotal = stops.reduce((sum, stop) => sum + stop.reviews, 0) + ratings.length;
 
   function distanceFrom(stop: Stop) {
-    const origin = route.length > 1 ? here : lookAt ?? here;
+    if (route.length > 1) {
+      let best = Number.POSITIVE_INFINITY;
+      const step = Math.max(1, Math.floor(route.length / 40));
+      for (let index = 0; index < route.length; index += step) {
+        best = Math.min(best, kmBetween(route[index].lat, route[index].lon, stop.lat, stop.lon));
+      }
+      if (!Number.isFinite(best)) return "On this drive";
+      if (best < 1) return "On this drive";
+      return `${best < 10 ? best.toFixed(1) : Math.round(best)} km off this drive`;
+    }
+    const origin = lookAt ?? here;
     return origin ? formatAway(origin, stop) : stop.location;
   }
 
@@ -537,13 +552,40 @@ export function RestRouteApp() {
     ...FILTERS.filter((item) => SPARSE_FILTERS.includes(item.id) && filters.includes(item.id)).map((item) => item.label),
     ...FOOD_DIETS.filter((diet) => diets.includes(diet.id)).map((diet) => diet.label),
   ];
+  const ratingAsked = minRating > 0 || filters.includes("clean") || filters.includes("safety");
   const emptyReason = checklist.length
     ? "No place has every item on the checklist. Remove one and try again."
-    : sparseMarks.length
-      ? `No stops here are marked ${sparseMarks.join(", ")} on the public map. A blank mark usually means the detail was never added, not that the stop lacks it.`
-      : route.length > 1
-        ? "No places came back for this drive."
-        : "No matching places near you. Move the map or change a filter.";
+    : ratingAsked
+      ? "No stop here has a high enough rating yet. Unrated places stay hidden so a high score means a high score."
+      : corridor !== "All highways"
+        ? `No stops are marked on ${corridor}. The public map often leaves the highway name blank.`
+        : evNetwork !== "All EV networks"
+          ? `No chargers near here are marked ${evNetwork}.`
+          : sparseMarks.length
+            ? `No stops here are marked ${sparseMarks.join(", ")} on the public map. A blank mark usually means the detail was never added, not that the stop lacks it.`
+            : route.length > 1
+              ? "No places came back for this drive."
+              : "No matching places near you. Move the map or change a filter.";
+
+  const narrowed =
+    filters.length > 0 ||
+    diets.length > 0 ||
+    checklist.length > 0 ||
+    minRating > 0 ||
+    corridor !== "All highways" ||
+    region !== "Canada + USA" ||
+    evNetwork !== "All EV networks";
+
+  function clearNarrowing() {
+    setFilters([]);
+    setDiets([]);
+    setChecklist([]);
+    setMinRating(0);
+    setCorridor("All highways");
+    setRegion("Canada + USA");
+    setEvNetwork("All EV networks");
+    localStorage.setItem(CHECK_KEY, "[]");
+  }
 
   function toggleFavorite(id: string) {
     setFavorites((current) => {
@@ -604,8 +646,8 @@ export function RestRouteApp() {
       tags: ["Sponsored"],
       amenities: draft.amenities.length ? draft.amenities : ["open"],
       image: "/stops/onroute.jpg",
-      lat: 49.2 + Math.random() * 0.4,
-      lon: -120.5,
+      lat: (lookAt ?? here)?.lat ?? 43.7,
+      lon: (lookAt ?? here)?.lon ?? -79.4,
       safety: 4,
       clean: 4.2,
       sponsored: true,
@@ -664,13 +706,19 @@ export function RestRouteApp() {
       return;
     }
     setLocateState("pending");
-    setLookAt(null);
+    setRoute([]);
+    setFilterHits([]);
+    setQuery("");
+    setSearchOpen(false);
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        setHere({ lat: position.coords.latitude, lon: position.coords.longitude });
+        const next = { lat: position.coords.latitude, lon: position.coords.longitude };
+        setHere(next);
         setLocateState("ready");
         setStartText("Current location");
-        setNote("Showing the closest stops to you. Filters narrow that list.");
+        setLookAt({ ...next, label: "You", token: Date.now() });
+        localStorage.setItem("restroute-here", JSON.stringify(next));
+        setNote("Showing the closest stops to you.");
       },
       () => {
         setLocateState("denied");
@@ -803,6 +851,12 @@ export function RestRouteApp() {
     }
   }
 
+  useEffect(() => {
+    if (!note) return;
+    const timer = window.setTimeout(() => setNote(""), 6000);
+    return () => window.clearTimeout(timer);
+  }, [note]);
+
   const featured = visible.find((stop) => stop.id === selectedId) ?? visible[0] ?? null;
   const timedVisit = (stop: Stop) => {
     const visit = ratings.find((item) => item.id === stop.id);
@@ -856,13 +910,14 @@ export function RestRouteApp() {
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                     placeholder="City, stop, or Calgary to Banff"
+                    aria-label="Search for a city, a stop, or a route"
                     className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted"
                   />
                 </label>
                 <button type="submit" disabled={searching || planning} className="h-11 shrink-0 rounded-full bg-teal px-4 text-sm font-semibold text-navy disabled:opacity-60">
                   {searching || planning ? "Finding…" : "Search"}
                 </button>
-                <button type="button" onClick={useMyLocation} className="inline-flex h-11 shrink-0 items-center gap-1 rounded-full bg-navy px-3 text-sm font-semibold text-card">
+                <button type="button" onClick={useMyLocation} aria-label="Near me" className="inline-flex h-11 shrink-0 items-center gap-1 rounded-full bg-navy px-3 text-sm font-semibold text-card">
                   <MapPin className="size-4" /> Near me
                 </button>
               </div>
@@ -898,7 +953,7 @@ export function RestRouteApp() {
                   onClick={() => setSheet((current) => (current === "peek" ? "stops" : "peek"))}
                   className="h-10 shrink-0 rounded-full bg-teal px-3 text-sm font-semibold text-navy"
                 >
-                  {sheet === "peek" ? "Suggestions" : "Show map"}
+                  {sheet === "peek" ? "Stops" : "Map"}
                 </button>
               </div>
             )}
@@ -935,6 +990,11 @@ export function RestRouteApp() {
                   {item.label}
                 </button>
               ))}
+              {narrowed ? (
+                <button type="button" onClick={clearNarrowing} className="shrink-0 rounded-full bg-navy px-3 py-1.5 text-sm font-semibold text-card shadow">
+                  Clear
+                </button>
+              ) : null}
             </div>
             {filters.includes("food") ? (
               <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1">
@@ -962,17 +1022,17 @@ export function RestRouteApp() {
             {showMore ? (
               <div className="pointer-events-auto max-h-[42dvh] max-w-xl overflow-y-auto rounded-3xl bg-card p-3 shadow-lg">
                 <div className="grid grid-cols-2 gap-2">
-                    <select value={region} onChange={(event) => setRegion(event.target.value as "Canada + USA" | Region)} className="h-10 rounded-xl border border-line bg-card px-2 text-sm">
+                    <select value={region} onChange={(event) => setRegion(event.target.value as "Canada + USA" | Region)} aria-label="Country" className="h-10 rounded-xl border border-line bg-card px-2 text-sm">
                       <option>Canada + USA</option>
                       <option>Canada</option>
                       <option>USA</option>
                     </select>
-                    <select value={corridor} onChange={(event) => setCorridor(event.target.value)} className="h-10 rounded-xl border border-line bg-card px-2 text-sm">
+                    <select value={corridor} onChange={(event) => setCorridor(event.target.value)} aria-label="Highway" className="h-10 rounded-xl border border-line bg-card px-2 text-sm">
                       {CORRIDORS.map((item) => (
                         <option key={item}>{item}</option>
                       ))}
                     </select>
-                    <select value={String(minRating)} onChange={(event) => setMinRating(Number(event.target.value))} className="h-10 rounded-xl border border-line bg-card px-2 text-sm">
+                    <select value={String(minRating)} onChange={(event) => setMinRating(Number(event.target.value))} aria-label="Minimum rating" className="h-10 rounded-xl border border-line bg-card px-2 text-sm">
                       <option value="0">Any rest</option>
                       <option value="3">3 · A short rest or better</option>
                       <option value="4">4 · Worth the rest or better</option>
@@ -1015,6 +1075,9 @@ export function RestRouteApp() {
                     >
                       Hide sponsored
                     </button>
+                    <details className="w-full">
+                      <summary className="cursor-pointer text-xs font-semibold text-navy">Trip tools</summary>
+                      <div className="mt-2 flex flex-wrap gap-2">
                     <button type="button" onClick={() => setShowCheck(true)} className="inline-flex items-center gap-1 rounded-full border border-line bg-card px-3 py-1 text-xs">
                       <ClipboardList className="size-3.5" /> Checklist
                     </button>
@@ -1039,7 +1102,8 @@ export function RestRouteApp() {
                           file.text().then((text) => {
                             const points = parseGpx(text);
                             setRoute(points);
-                            setNote(points.length ? `Route loaded (${points.length} points). Stops within 80 km stay on the list.` : "That GPX file had no route points.");
+                            setLookAt(null);
+                            setNote(points.length ? `Route loaded. Stops within 80 km stay on the list.` : "That GPX file had no route points.");
                           });
                         }}
                       />
@@ -1049,6 +1113,8 @@ export function RestRouteApp() {
                         Clear route
                       </button>
                     ) : null}
+                      </div>
+                    </details>
                   </div>
                 
               </div>
@@ -1058,7 +1124,11 @@ export function RestRouteApp() {
                 {areaWeather?.summary || "Checking the weather…"}
               </p>
             ) : null}
-            {note ? <p className="pointer-events-auto max-w-md rounded-2xl bg-mint px-3 py-2 text-xs text-teal-deep shadow">{note}</p> : null}
+            {note ? (
+              <button type="button" onClick={() => setNote("")} className="pointer-events-auto max-w-md rounded-2xl bg-mint px-3 py-2 text-left text-xs text-teal-deep shadow">
+                {note}
+              </button>
+            ) : null}
           </div>
 
           <p className="pointer-events-auto absolute inset-x-0 bottom-0 z-[600] bg-navy/92 px-3 py-1.5 text-center text-[11px] leading-5 text-card/90 lg:left-[25rem]">
@@ -1082,21 +1152,12 @@ export function RestRouteApp() {
               aria-label={sheet === "peek" ? "Show the stop list" : "Show the map"}
             >
               <span className="h-1.5 w-10 rounded-full bg-line" />
-              {searchOpen && sheet === "peek" ? "See stops" : null}
+              {sheet === "peek" ? "Stops" : "Map"}
             </button>
             <div className="flex items-center justify-between gap-2 px-4 pb-2">
               <div className="min-w-0">
-                <h2 className="truncate font-bold">{route.length > 1 ? "Stops on this drive" : lookAt ? `Near ${lookAt.label.split(",")[0]}` : here ? "Nearest to you" : "Rest stops"}</h2>
+                <h2 className="truncate font-bold">{route.length > 1 ? "Stops on this drive" : lookAt && lookAt.label !== "You" ? `Near ${lookAt.label.split(",")[0]}` : here || lookAt ? "Nearest to you" : "Rest stops"}</h2>
                 <p className="text-xs text-muted">{filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} places`}</p>
-              </div>
-              <div className="flex shrink-0 gap-1">
-                <button
-                  type="button"
-                  onClick={() => setSheet((current) => (current === "stops" ? "peek" : "stops"))}
-                  className="rounded-full bg-paper px-3 py-1.5 text-xs font-semibold lg:hidden"
-                >
-                  {sheet === "peek" ? "List" : "Map"}
-                </button>
               </div>
             </div>
             {sheet === "peek" && featured ? (
@@ -1191,9 +1252,10 @@ export function RestRouteApp() {
                             })}
                           </ul>
                         ) : null}
-                        <div className="flex gap-1 px-2 pb-2">
-                          <button type="button" onClick={() => toggleFavorite(stop.id)} className="rounded-full bg-paper px-2 py-1" aria-label="Save">
+                        <div className="flex flex-wrap gap-1 px-2 pb-2">
+                          <button type="button" onClick={() => toggleFavorite(stop.id)} className="inline-flex items-center gap-1 rounded-full bg-paper px-2 py-1 text-xs font-semibold" aria-label={favorites.includes(stop.id) ? "Saved" : "Save"}>
                             <Heart className={`size-3.5 ${favorites.includes(stop.id) ? "fill-warn text-warn" : "text-muted"}`} />
+                            {favorites.includes(stop.id) ? "Saved" : "Save"}
                           </button>
                           <button type="button" onClick={() => setRatingStop(stop)} className="rounded-full bg-paper px-2 py-1 text-xs font-semibold text-teal-deep">
                             Rate
