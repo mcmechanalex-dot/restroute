@@ -75,7 +75,6 @@ export function RateDialog({
         <div className="flex items-center justify-between px-5 pt-5">
           <div className="flex items-center gap-2 font-bold text-teal-deep">
             <Logo />
-            RestRoute
           </div>
           <button type="button" aria-label="Close" onClick={onClose} className="rounded-full bg-paper p-2 text-muted">
             <X className="size-4" />

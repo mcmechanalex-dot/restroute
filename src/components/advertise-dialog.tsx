@@ -53,7 +53,6 @@ export function AdvertiseDialog({
         <div className="flex items-center justify-between">
           <p className="flex items-center gap-2 font-bold text-teal-deep">
             <Logo />
-            RestRoute
           </p>
           <button type="button" aria-label="Close" onClick={onClose} className="rounded-full bg-paper p-2 text-muted">
             <X className="size-4" />
