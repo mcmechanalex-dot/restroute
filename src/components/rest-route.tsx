@@ -791,7 +791,7 @@ export function RestRouteApp() {
                 ) : null}
               </div>
             </div>
-
+            <div className="pointer-events-auto flex items-center gap-2">
               <button
                 type="button"
                 aria-pressed={showWeather}
