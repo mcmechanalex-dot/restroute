@@ -3,10 +3,10 @@ export function Logo() {
     <img
       src="/restroute-logo.svg"
       alt="RestRoute"
-      width={180}
-      height={130}
+      width={900}
+      height={180}
       style={{
-        width: "180px",
+        width: "240px",
         height: "auto",
         objectFit: "contain",
       }}

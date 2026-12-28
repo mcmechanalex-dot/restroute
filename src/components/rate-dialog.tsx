@@ -73,7 +73,7 @@ export function RateDialog({
         className="max-h-[94dvh] w-full overflow-y-auto rounded-t-3xl bg-card shadow-2xl sm:max-w-2xl sm:rounded-3xl"
       >
         <div className="flex items-center justify-between px-5 pt-5">
-          <div className="flex items-center gap-2 font-bold text-teal-deep">
+          <div className="rounded-xl bg-navy px-2 py-1">
             <Logo />
           </div>
           <button type="button" aria-label="Close" onClick={onClose} className="rounded-full bg-paper p-2 text-muted">
