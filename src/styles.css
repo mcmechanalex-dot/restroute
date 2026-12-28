@@ -96,18 +96,12 @@
   outline-offset: 1px;
 }
 
-.maplibregl-map {
-  height: 100%;
-  width: 100%;
-  font-family: var(--font-sans);
-}
-
-.maplibregl-ctrl-bottom-right {
+.leaflet-bottom.leaflet-right {
   margin-bottom: 11rem;
 }
 
 @media (min-width: 1024px) {
-  .maplibregl-ctrl-bottom-right {
+  .leaflet-bottom.leaflet-right {
     margin-bottom: 0.5rem;
   }
 }
