@@ -109,6 +109,16 @@ export const CHECKLIST_NEEDS: { id: Amenity; label: string }[] = [
   { id: "ev", label: "EV charging" },
 ];
 
+export function readableName(...values: Array<string | undefined>) {
+  for (const value of values) {
+    const text = (value || "").replace(/\s+/g, " ").trim();
+    if (text.length < 3) continue;
+    if (text.length < 4 && !/[aeiouy0-9&]/i.test(text)) continue;
+    return text;
+  }
+  return "";
+}
+
 export function wheelchairAccess(tags: Record<string, string | undefined>) {
   const marked = (value?: string) => {
     const text = (value || "").trim().toLowerCase();
@@ -138,9 +148,13 @@ export function isOpenNow(hours?: string, now = new Date()): boolean | null {
   }
   const match = text.match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/);
   if (!match) return null;
-  const start = Number(match[1]) * 60 + Number(match[2]);
+  const startHour = Number(match[1]);
+  const startMinute = Number(match[2]);
   const endHour = Number(match[3]);
-  const end = endHour * 60 + Number(match[4]);
+  const endMinute = Number(match[4]);
+  if (startHour > 24 || endHour > 24 || startMinute > 59 || endMinute > 59 || (startHour === 24 && startMinute !== 0)) return null;
+  const start = startHour * 60 + startMinute;
+  const end = endHour * 60 + endMinute;
   const current = now.getHours() * 60 + now.getMinutes();
   if (end === start || endHour === 24) return true;
   if (end > start) return current >= start && current < end;

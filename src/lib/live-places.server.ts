@@ -1,4 +1,4 @@
-import { kmBetween, wheelchairAccess, type Amenity, type Region, type Stop } from "@/data/stops";
+import { kmBetween, readableName, wheelchairAccess, type Amenity, type Region, type Stop } from "@/data/stops";
 import { appleMapsConfigured, appleMapsToken } from "@/lib/apple-maps-token.server";
 import { env } from "@/lib/env.server";
 import { GeoIndex, decodeGeohash, geohashRing } from "@/lib/geo-index";
@@ -182,7 +182,7 @@ out center 100;`;
                           : "Rest area";
       return baseStop({
         id: `osm-${element.type}-${element.id}`,
-        name: tags.name || kind,
+        name: readableName(tags.name, tags.brand, tags.operator) || kind,
         lat,
         lon,
         location: [tags["addr:city"], tags["addr:state"] || tags["addr:province"]].filter(Boolean).join(", ") || "Listed on the public map",
@@ -589,7 +589,7 @@ function elementToStop(
     accessible: "Accessible stop",
   };
   const matched = kinds.find((kind) => (kind === "rest" ? rest : diets.includes(kind) || amenities.includes(kind as Amenity)));
-  const name = tags.name || tags.brand || tags.operator || (matched ? labels[matched] : "") || (rest ? "Rest area" : "Stop");
+  const name = readableName(tags.name, tags.brand, tags.operator) || (matched ? labels[matched] : "") || (rest ? "Rest area" : "Stop");
   return baseStop({
     id: `osm-${element.type}-${element.id}`,
     name,

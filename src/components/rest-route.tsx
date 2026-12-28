@@ -229,7 +229,6 @@ export function RestRouteApp() {
     } catch {
       setAdded([]);
     }
-    if (!localStorage.getItem(TERMS_KEY)) setShowTerms(true);
     const token = localStorage.getItem(OWNER_SESSION_KEY) || "";
     if (token) {
       checkOwnerSession({ data: { token } })
@@ -933,7 +932,7 @@ export function RestRouteApp() {
               </button>
             </div>
             <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1">
-              {FILTERS.filter((item) => QUICK_FILTERS.includes(item.id)).map((item) => (
+              {QUICK_FILTERS.map((id) => FILTERS.find((item) => item.id === id)).filter((item): item is (typeof FILTERS)[number] => Boolean(item)).map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -1263,6 +1262,7 @@ export function RestRouteApp() {
       {showAd ? <AdvertiseDialog onClose={() => { setShowAd(false); setView("explore"); }} onSubmit={addSponsored} /> : null}
       {showAdd ? (
         <AddStopDialog
+          origin={lookAt ?? here}
           onClose={() => setShowAdd(false)}
           onSave={(stop) => {
             const next = [stop, ...added];
@@ -1287,7 +1287,7 @@ export function RestRouteApp() {
         />
       ) : null}
       {showOwnerLogin ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy/50 p-4">
+        <div className="fixed inset-0 z-[800] flex items-center justify-center bg-navy/50 p-4">
           <form onSubmit={submitOwnerLogin} className="w-full max-w-md rounded-3xl bg-card p-5">
             <h2 className="text-xl font-extrabold">Analytics sign-in</h2>
             <p className="mt-2 text-sm text-muted">This desk is only for you. Travelers do not need an account to use the map.</p>
@@ -1322,7 +1322,7 @@ export function RestRouteApp() {
         </div>
       ) : null}
       {accountNote ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy/50 p-4">
+        <div className="fixed inset-0 z-[800] flex items-center justify-center bg-navy/50 p-4">
           <div role="dialog" className="w-full max-w-md rounded-3xl bg-card p-5">
             <h2 className="text-xl font-extrabold">No account needed</h2>
             <p className="mt-2 text-sm text-muted">
@@ -1409,7 +1409,7 @@ function Panel({
   children: ReactNode;
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-navy/50 sm:items-center sm:p-6">
+    <div className="fixed inset-0 z-[800] flex items-end justify-center bg-navy/50 sm:items-center sm:p-6">
       <div role="dialog" className="max-h-[90dvh] w-full overflow-y-auto rounded-t-3xl bg-card p-5 sm:max-w-lg sm:rounded-3xl">
         <h2 className="text-xl font-extrabold">{title}</h2>
         {children}
@@ -1456,13 +1456,13 @@ function CheckDialog({
   );
 }
 
-function AddStopDialog({ onClose, onSave }: { onClose: () => void; onSave: (stop: Stop) => void }) {
+function AddStopDialog({ origin, onClose, onSave }: { origin: { lat: number; lon: number } | null; onClose: () => void; onSave: (stop: Stop) => void }) {
   const [name, setName] = useState("");
   const [highway, setHighway] = useState("");
   const [location, setLocation] = useState("");
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-navy/50 sm:items-center sm:p-6">
+    <div className="fixed inset-0 z-[800] flex items-end justify-center bg-navy/50 sm:items-center sm:p-6">
       <form
         className="w-full rounded-t-3xl bg-card p-5 sm:max-w-md sm:rounded-3xl"
         onSubmit={(event) => {
@@ -1479,8 +1479,8 @@ function AddStopDialog({ onClose, onSave }: { onClose: () => void; onSave: (stop
             tags: ["New"],
             amenities: ["open", "free"],
             image: "/stops/silver-creek.jpg",
-            lat: 43.7,
-            lon: -79.4,
+            lat: origin?.lat ?? 43.7,
+            lon: origin?.lon ?? -79.4,
             safety: 0,
             clean: 0,
           });
@@ -1523,7 +1523,7 @@ function AddStopDialog({ onClose, onSave }: { onClose: () => void; onSave: (stop
 function DriveStopDialog({ onClose, onSave }: { onClose: () => void; onSave: (name: string) => void }) {
   const [name, setName] = useState("");
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-navy/50 sm:items-center sm:p-6">
+    <div className="fixed inset-0 z-[800] flex items-end justify-center bg-navy/50 sm:items-center sm:p-6">
       <form
         className="w-full rounded-t-3xl bg-card p-5 sm:max-w-md sm:rounded-3xl"
         onSubmit={(event) => {

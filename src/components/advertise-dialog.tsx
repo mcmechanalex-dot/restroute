@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Megaphone, X } from "lucide-react";
-import { Logo } from "@/components/logo";
 import { CORRIDORS, type Amenity } from "@/data/stops";
+import { Logo } from "@/components/logo";
 
 const AMENITY_CHOICES: { id: Amenity; label: string }[] = [
   { id: "fuel", label: "Fuel" },
@@ -39,7 +39,7 @@ export function AdvertiseDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-navy/50 sm:items-center sm:p-6">
+    <div className="fixed inset-0 z-[800] flex items-end justify-center bg-navy/50 sm:items-center sm:p-6">
       <form
         role="dialog"
         aria-labelledby="ad-title"

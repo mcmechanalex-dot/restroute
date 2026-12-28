@@ -1,4 +1,4 @@
-import { kmBetween, wheelchairAccess, type Amenity, type Stop } from "@/data/stops";
+import { kmBetween, readableName, wheelchairAccess, type Amenity, type Stop } from "@/data/stops";
 import type { DietId, TripConditions, TripIdea, TripPlan, TripRequest } from "@/lib/trip-plan";
 
 type Place = { lat: number; lon: number; label: string };
@@ -160,7 +160,7 @@ async function placesAlong(boxes: Box[], diets: DietId[], needs: string[]): Prom
           if (wheelchairAccess(tags)) amenities.push("accessible");
           return toStop({
             id: `plan-${element.type}-${element.id}`,
-            name: tags.name || (food ? "Cafe" : tags.highway === "rest_area" ? "Rest area" : "Stop"),
+            name: readableName(tags.name, tags.brand) || (food ? "Cafe" : tags.highway === "rest_area" ? "Rest area" : "Stop"),
             lat,
             lon,
             location: [tags["addr:city"], tags["addr:state"]].filter(Boolean).join(", ") || "Along the way",

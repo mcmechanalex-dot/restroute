@@ -3,6 +3,9 @@ export function reviewClock(at: string) {
   if (Number.isNaN(then.getTime())) return null;
   const hours = (Date.now() - then.getTime()) / 3_600_000;
   const clock = then.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  if (hours < 0) {
+    return { clock, ago: "Just now", expect: "Within a day — expect a similar stop.", fresh: true };
+  }
   const ago =
     hours < 1 ? `${Math.max(1, Math.round(hours * 60))} min ago` : hours < 48 ? `${Math.max(1, Math.round(hours))} hr ago` : `${Math.round(hours / 24)} days ago`;
   const expect =
