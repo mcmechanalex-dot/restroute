@@ -15,6 +15,7 @@ export const Route = createRootRoute({
       { name: "theme-color", content: "#062a33" },
     ],
     links: [
+      { rel: "canonical", href: "https://restroute.ai" },
       { rel: "icon", type: "image/png", href: "/favicon.png" },
       { rel: "stylesheet", href: appCss },
       {
