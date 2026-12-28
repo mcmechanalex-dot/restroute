@@ -15,6 +15,7 @@ import {
   type Stop,
 } from "@/data/stops";
 import { StopMap } from "@/components/stop-map";
+import { Logo } from "@/components/logo";
 import { getLivePlaces, searchFilterPlaces, watchPlaceChanges, type LivePlaces, type MapBounds, type PlaceChanges } from "@/lib/live-places";
 import { RateDialog } from "@/components/rate-dialog";
 import { AdvertiseDialog } from "@/components/advertise-dialog";
@@ -636,9 +637,7 @@ export function RestRouteApp() {
     <div className="flex min-h-dvh min-w-0 flex-col overflow-x-hidden bg-paper text-ink lg:h-dvh">
       <header className="flex shrink-0 flex-wrap items-center gap-2 bg-navy px-3 py-2 text-card sm:gap-3 sm:px-5">
         <div className="flex items-center gap-2 font-extrabold tracking-tight">
-          <span className="grid size-7 place-items-center rounded-full bg-teal text-navy">
-            <MapPin className="size-4" />
-          </span>
+          <Logo />
           RestRoute
         </div>
         <nav className="flex w-full basis-full items-center gap-1 text-sm sm:w-auto sm:basis-auto">

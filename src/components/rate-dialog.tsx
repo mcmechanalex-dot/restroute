@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Camera, Check, Lock, MapPin, Star, X } from "lucide-react";
+import { Camera, Check, Lock, Star, X } from "lucide-react";
+import { Logo } from "@/components/logo";
 import type { Stop } from "@/data/stops";
 import { REST_WORDS, SAFETY_WORDS } from "@/lib/rest-words";
 import { reviewPhoto } from "@/lib/photo-guard";
@@ -73,9 +74,7 @@ export function RateDialog({
       >
         <div className="flex items-center justify-between px-5 pt-5">
           <div className="flex items-center gap-2 font-bold text-teal-deep">
-            <span className="grid size-7 place-items-center rounded-full bg-teal text-navy">
-              <MapPin className="size-4" />
-            </span>
+            <Logo />
             RestRoute
           </div>
           <button type="button" aria-label="Close" onClick={onClose} className="rounded-full bg-paper p-2 text-muted">

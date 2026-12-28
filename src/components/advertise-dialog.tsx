@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Megaphone, X } from "lucide-react";
+import { Logo } from "@/components/logo";
 import { CORRIDORS, type Amenity } from "@/data/stops";
 
 const AMENITY_CHOICES: { id: Amenity; label: string }[] = [
@@ -50,7 +51,10 @@ export function AdvertiseDialog({
         }}
       >
         <div className="flex items-center justify-between">
-          <p className="font-bold text-teal-deep">RestRoute</p>
+          <p className="flex items-center gap-2 font-bold text-teal-deep">
+            <Logo />
+            RestRoute
+          </p>
           <button type="button" aria-label="Close" onClick={onClose} className="rounded-full bg-paper p-2 text-muted">
             <X className="size-4" />
           </button>
