@@ -91,7 +91,14 @@
 .pin-good { background: var(--color-good); }
 .pin-mid { background: var(--color-mid); }
 .pin-low { background: var(--color-low); }
-.pin-on {
-  outline: 3px solid var(--color-teal);
-  outline-offset: 1px;
+@media (max-width: 1023px) {
+  .leaflet-bottom.leaflet-right {
+    margin-bottom: 11rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  .leaflet-bottom.leaflet-right {
+    margin-right: 0.5rem;
+  }
 }

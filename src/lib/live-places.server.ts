@@ -24,6 +24,14 @@ function regionOf(lat: number, lon: number, country?: string): Region {
   return lat > 41.7 && lon < -74 && lon > -95 && lat < 47 ? "Canada" : "USA";
 }
 
+function photoFromTags(tags: Record<string, string>) {
+  const direct = tags.image || tags["image:url"] || "";
+  if (/^https?:\/\//i.test(direct)) return direct;
+  const file = (tags.wikimedia_commons || "").replace(/^file:/i, "").trim();
+  if (!file || file.includes("\n")) return "";
+  return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file)}?width=800`;
+}
+
 function amenitiesFromTags(tags: Record<string, string>): Amenity[] {
   const list: Amenity[] = ["open"];
   if (tags.wheelchair === "yes") list.push("accessible");
@@ -145,6 +153,7 @@ out center 100;`;
         highway: tags.ref || kind.toUpperCase(),
         corridor: "All",
         amenities: amenitiesFromTags(tags),
+        image: photoFromTags(tags),
         source: "osm",
         hours: tags.opening_hours,
         evNetwork: tags.amenity === "charging_station" ? tags.network || "Public charger" : undefined,
@@ -527,6 +536,7 @@ function elementToStop(
     region: regionOf(lat, lon, tags["addr:country"]),
     highway: tags.ref || (rest ? "REST AREA" : (tags.brand || name).toUpperCase()),
     amenities,
+    image: photoFromTags(tags),
     source: "osm",
     hours: tags.opening_hours,
     evNetwork: tags.network || tags.brand,

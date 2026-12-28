@@ -47,7 +47,8 @@ export function StopMap({
     (async () => {
       const L = leafletApi(await import("leaflet"));
       if (cancelled || !node || mapRef.current) return;
-      const map = L.map(node, { zoomControl: true }).setView([43.7, -79.4], 8);
+      const map = L.map(node, { zoomControl: false }).setView([43.7, -79.4], 8);
+      L.control.zoom({ position: "bottomright" }).addTo(map);
       L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
         attribution: "&copy; OpenStreetMap &copy; CARTO",
         maxZoom: 18,
