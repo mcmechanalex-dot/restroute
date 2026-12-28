@@ -203,7 +203,6 @@ export function RestRouteApp() {
   const [areaWeather, setAreaWeather] = useState<TripConditions | null>(null);
   const [showWeather, setShowWeather] = useState(false);
   const [sheet, setSheet] = useState<"peek" | "stops" | "plan">("peek");
-  const [searchOpen, setSearchOpen] = useState(true);
   const [searching, setSearching] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [lookAt, setLookAt] = useState<{ lat: number; lon: number; label: string; token: number } | null>(null);
@@ -709,7 +708,6 @@ export function RestRouteApp() {
     setRoute([]);
     setFilterHits([]);
     setQuery("");
-    setSearchOpen(false);
     navigator.geolocation.getCurrentPosition(
       (position) => {
         const next = { lat: position.coords.latitude, lon: position.coords.longitude };
@@ -781,7 +779,6 @@ export function RestRouteApp() {
       setStartText(start);
       setDestText(dest);
       setLookAt(null);
-      setSearchOpen(false);
       setShowMore(false);
       setSheet("peek");
       await suggestTrip({ start, dest });
@@ -792,7 +789,6 @@ export function RestRouteApp() {
     if (named) {
       setSelectedId(named.id);
       setLookAt({ lat: named.lat, lon: named.lon, label: named.name, token: Date.now() });
-      setSearchOpen(false);
       setSheet("peek");
       setNote(`Showing ${named.name}.`);
       return;
@@ -805,7 +801,6 @@ export function RestRouteApp() {
         if (partial) {
           setSelectedId(partial.id);
           setLookAt({ lat: partial.lat, lon: partial.lon, label: partial.name, token: Date.now() });
-          setSearchOpen(false);
           setSheet("peek");
           setNote(`Showing ${partial.name}.`);
           return;
@@ -814,8 +809,6 @@ export function RestRouteApp() {
         return;
       }
       setLookAt({ lat: place.lat, lon: place.lon, label: place.label, token: Date.now() });
-      setQuery(place.label);
-      setSearchOpen(false);
       setShowMore(false);
       setSheet("peek");
       setNote(`Showing stops near ${place.label}.`);
@@ -901,7 +894,6 @@ export function RestRouteApp() {
           />
           </Suspense>
           <div className="pointer-events-none absolute inset-x-0 top-0 z-[500] flex flex-col gap-2 p-3 lg:pl-[25rem]">
-            {searchOpen ? (
             <form onSubmit={runSearch} className="pointer-events-auto w-full max-w-xl rounded-3xl bg-card p-2 shadow-lg">
               <div className="flex items-center gap-2">
                 <label className="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-paper px-3">
@@ -911,7 +903,7 @@ export function RestRouteApp() {
                     onChange={(event) => setQuery(event.target.value)}
                     placeholder="City, stop, or Calgary to Banff"
                     aria-label="Search for a city, a stop, or a route"
-                    className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted"
+                    className="h-11 w-full bg-transparent text-sm text-navy outline-none placeholder:text-muted"
                   />
                 </label>
                 <button type="submit" disabled={searching || planning} className="h-11 shrink-0 rounded-full bg-teal px-4 text-sm font-semibold text-navy disabled:opacity-60">
@@ -921,42 +913,7 @@ export function RestRouteApp() {
                   <MapPin className="size-4" /> Near me
                 </button>
               </div>
-              <p className="px-2 pb-1 pt-2 text-xs text-muted">
-                A city, a stop name, or a drive such as Calgary to Banff.
-                {route.length > 1 ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRoute([]);
-                      setFilterHits([]);
-                      setNote("Route cleared.");
-                    }}
-                    className="ml-2 font-semibold text-teal-deep"
-                  >
-                    Clear route
-                  </button>
-                ) : null}
-              </p>
             </form>
-            ) : (
-              <div className="pointer-events-auto flex w-full max-w-xl items-center gap-2 rounded-full bg-card py-1.5 pl-4 pr-1.5 shadow-lg">
-                <button type="button" onClick={() => setSearchOpen(true)} className="min-w-0 flex-1 text-left">
-                  <span className="block truncate text-sm font-semibold text-navy">
-                    {route.length > 1
-                      ? `${startText.trim() || "Your location"} to ${destText.trim() || "destination"}`
-                      : lookAt?.label || query.trim() || "Stops near you"}
-                  </span>
-                  <span className="block text-xs text-muted">Change search</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSheet((current) => (current === "peek" ? "stops" : "peek"))}
-                  className="h-10 shrink-0 rounded-full bg-teal px-3 text-sm font-semibold text-navy"
-                >
-                  {sheet === "peek" ? "Stops" : "Map"}
-                </button>
-              </div>
-            )}
             <div className="pointer-events-auto flex flex-wrap items-center gap-2">
               <button
                 type="button"
