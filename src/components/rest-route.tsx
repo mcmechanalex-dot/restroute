@@ -171,6 +171,7 @@ export function RestRouteApp() {
   const [showWeather, setShowWeather] = useState(false);
   const [sheet, setSheet] = useState<"peek" | "stops" | "plan">("peek");
   const [finder, setFinder] = useState<"stop" | "route">("stop");
+  const [searchOpen, setSearchOpen] = useState(true);
   const [showFilters, setShowFilters] = useState(false);
   const [ownPhotos, setOwnPhotos] = useState<Record<string, string>>({});
   const [activeIdea, setActiveIdea] = useState<string | null>(null);
@@ -702,6 +703,7 @@ export function RestRouteApp() {
             route={route}
           />
           <div className="pointer-events-none absolute inset-x-0 top-0 z-[500] flex flex-col gap-2 p-3 lg:pl-[25rem]">
+            {searchOpen ? (
             <div className="pointer-events-auto w-full max-w-xl rounded-3xl bg-card p-2 shadow-lg">
               <div className="grid grid-cols-2 gap-1 rounded-full bg-paper p-1">
                 <button
@@ -724,7 +726,9 @@ export function RestRouteApp() {
                   className="mt-2 flex items-center gap-2"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    setSheet("stops");
+                    setSearchOpen(false);
+                    setShowFilters(false);
+                    setSheet("peek");
                   }}
                 >
                   <label className="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-paper px-3">
@@ -745,7 +749,9 @@ export function RestRouteApp() {
                   className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    setSheet("stops");
+                    setSearchOpen(false);
+                    setShowFilters(false);
+                    setSheet("peek");
                     void suggestTrip();
                   }}
                 >
@@ -791,6 +797,25 @@ export function RestRouteApp() {
                 ) : null}
               </div>
             </div>
+            ) : (
+              <div className="pointer-events-auto flex w-full max-w-xl items-center gap-2 rounded-full bg-card py-1.5 pl-4 pr-1.5 shadow-lg">
+                <button type="button" onClick={() => setSearchOpen(true)} className="min-w-0 flex-1 text-left">
+                  <span className="block truncate text-sm font-semibold text-navy">
+                    {route.length > 1
+                      ? `${startText.trim() || "Your location"} to ${destText.trim() || "destination"}`
+                      : query.trim() || "Stops near you"}
+                  </span>
+                  <span className="block text-xs text-muted">Change search</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSheet((current) => (current === "peek" ? "stops" : "peek"))}
+                  className="h-10 shrink-0 rounded-full bg-teal px-3 text-sm font-semibold text-navy"
+                >
+                  {sheet === "peek" ? "Suggestions" : "Show map"}
+                </button>
+              </div>
+            )}
             <div className="pointer-events-auto flex items-center gap-2">
               <button
                 type="button"
@@ -808,15 +833,13 @@ export function RestRouteApp() {
                 type="button"
                 aria-pressed={showFilters}
                 aria-label="Filters"
-                onClick={() => {
-                  setShowFilters((value) => !value);
-                  setSheet((current) => (current === "peek" ? "stops" : current));
-                }}
+                onClick={() => setShowFilters((value) => !value)}
                 className={`grid size-11 shrink-0 place-items-center rounded-full shadow-lg ${showFilters || filters.length ? "bg-teal text-navy" : "bg-card text-navy"}`}
               >
                 <SlidersHorizontal className="size-5" />
               </button>
             </div>
+            {searchOpen || showFilters ? (
             <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1">
               {FILTERS.filter((item) => ["fuel", "food", "ev", "picnic", "clean", "open", "dump", "dogpark"].includes(item.id)).map((item) => (
                 <button
@@ -833,6 +856,7 @@ export function RestRouteApp() {
                 </button>
               ))}
             </div>
+            ) : null}
             {showWeather ? (
               <p className="pointer-events-auto max-w-md rounded-2xl bg-card/95 px-3 py-2 text-xs text-ink shadow">
                 {areaWeather?.summary || "Checking the weather…"}
