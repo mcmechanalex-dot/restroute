@@ -22,6 +22,7 @@ import { Dashboard } from "@/components/dashboard";
 import { TripPlanner } from "@/components/trip-planner";
 import { cellsCovered } from "@/lib/geo-index";
 import { placePhoto } from "@/lib/place-photo";
+import { recentCheckAt, reviewClock } from "@/lib/review-time";
 import { restPhrase } from "@/lib/rest-words";
 import { checkWeather, planTrip, type DietId, type TripConditions, type TripPlan } from "@/lib/trip-plan";
 
@@ -43,6 +44,7 @@ const WEATHER_KEY = "restroute-weather";
 
 type Closure = { id: string; what: string; at: string };
 type OfferClaim = { id: string; name: string; offer: string; at: string };
+type Visit = { id: string; stars: number; safety?: number; comment?: string; at: string };
 
 function freshClosure(closure: Closure) {
   return Date.now() - new Date(closure.at).getTime() < 18 * 60 * 60 * 1000;
@@ -136,7 +138,7 @@ export function RestRouteApp() {
   const [evNetwork, setEvNetwork] = useState("All EV networks");
   const [checklist, setChecklist] = useState<Amenity[]>([]);
   const [route, setRoute] = useState<{ lat: number; lon: number }[]>([]);
-  const [ratings, setRatings] = useState<{ id: string; stars: number; at: string }[]>([]);
+  const [ratings, setRatings] = useState<Visit[]>([]);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [added, setAdded] = useState<Stop[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>("port-hope");
@@ -180,7 +182,7 @@ export function RestRouteApp() {
       const stored = JSON.parse(localStorage.getItem(EXTRA_KEY) || "[]");
       if (Array.isArray(stored)) setAdded(stored as Stop[]);
       const savedRatings = JSON.parse(localStorage.getItem(RATE_KEY) || "[]");
-      if (Array.isArray(savedRatings)) setRatings(savedRatings);
+      if (Array.isArray(savedRatings)) setRatings(savedRatings as Visit[]);
       const storedDrive = JSON.parse(localStorage.getItem(DRIVE_KEY) || "[]");
       if (Array.isArray(storedDrive)) setDriveStops(storedDrive.filter((item) => item && typeof item.name === "string"));
       const storedClaims = JSON.parse(localStorage.getItem(CLAIM_KEY) || "[]");
@@ -457,9 +459,10 @@ export function RestRouteApp() {
     });
   }
 
-  function saveRating(overall: number, _safety: number, _comment: string, photo: string | null) {
+  function saveRating(overall: number, safety: number, comment: string, photo: string | null) {
     if (!ratingStop) return;
-    const next = [{ id: ratingStop.id, stars: overall, at: new Date().toISOString() }, ...ratings];
+    const at = new Date().toISOString();
+    const next = [{ id: ratingStop.id, stars: overall, safety, comment, at }, ...ratings];
     setRatings(next);
     localStorage.setItem(RATE_KEY, JSON.stringify(next));
     if (photo) {
@@ -469,7 +472,8 @@ export function RestRouteApp() {
         return trimmed;
       });
     }
-    setNote(`Saved “${restPhrase(overall)}” for ${ratingStop.name}. It stays on this device.`);
+    const timed = reviewClock(at);
+    setNote(`Saved “${restPhrase(overall)}” for ${ratingStop.name} at ${timed?.clock ?? "just now"}. ${timed?.expect ?? ""}`);
     setRatingStop(null);
   }
 
@@ -622,10 +626,10 @@ export function RestRouteApp() {
   }
 
   const featured = visible.find((stop) => stop.id === selectedId) ?? visible[0] ?? null;
-  const cardPhrase = (stop: Stop) => {
+  const timedVisit = (stop: Stop) => {
     const visit = ratings.find((item) => item.id === stop.id);
-    const stars = visit?.stars ?? (stop.reviews > 0 ? stop.rating : 0);
-    return restPhrase(stars) || "No rating yet";
+    const at = visit?.at || recentCheckAt(stop.recentPhoto);
+    return { visit, timed: at ? reviewClock(at) : null, own: Boolean(visit) };
   };
 
   return (
@@ -795,7 +799,9 @@ export function RestRouteApp() {
                 <span className="min-w-0">
                   <span className="block truncate font-bold">{featured.name}</span>
                   <span className="block truncate text-xs text-muted">{here ? formatAway(here, featured) : featured.location}</span>
-                  <span className="block truncate text-xs font-semibold text-teal-deep">{cardPhrase(featured)}</span>
+                  <span className="block truncate text-xs font-semibold text-teal-deep">
+                    {timedVisit(featured).timed ? `${timedVisit(featured).timed?.ago} · ${timedVisit(featured).timed?.expect}` : "No timed visit yet"}
+                  </span>
                 </span>
                 <ChevronRight className="size-4 shrink-0 text-muted" />
               </button>
@@ -936,7 +942,8 @@ export function RestRouteApp() {
               ) : (
                 <div className="flex flex-col gap-2">
                   {visible.map((stop) => {
-                    const visit = ratings.find((item) => item.id === stop.id);
+                    const { visit, timed, own } = timedVisit(stop);
+                    const history = ratings.filter((item) => item.id === stop.id);
                     return (
                       <article key={stop.id} className={`overflow-hidden rounded-2xl border bg-card ${selectedId === stop.id ? "border-teal" : "border-line"}`}>
                         <button type="button" onClick={() => setSelectedId(stop.id)} className="flex w-full gap-3 p-2 text-left">
@@ -946,10 +953,29 @@ export function RestRouteApp() {
                             <span className="mt-0.5 block truncate text-xs text-muted">{here ? `${formatAway(here, stop)} · ` : ""}{stopKind(stop)}</span>
                             <span className="mt-1 flex items-center gap-1 text-xs text-muted">
                               <Star className="size-3.5 fill-gold text-gold" />
-                              {visit || stop.reviews > 0 ? cardPhrase(stop) : "No rating yet"}
+                              {visit ? restPhrase(visit.stars) : stop.reviews > 0 ? restPhrase(stop.rating) : "No rating yet"}
                             </span>
+                            {timed ? (
+                              <span className={`mt-1 block text-xs ${timed.fresh ? "text-teal-deep" : "text-warn"}`}>
+                                {own ? "Your visit" : "Last check"} {timed.clock} · {timed.ago}. {timed.expect}
+                              </span>
+                            ) : (
+                              <span className="mt-1 block text-xs text-muted">No timed visit yet</span>
+                            )}
                           </span>
                         </button>
+                        {selectedId === stop.id && history.length > 1 ? (
+                          <ul className="space-y-1 px-3 pb-2 text-xs text-muted">
+                            {history.map((item) => {
+                              const clock = reviewClock(item.at);
+                              return (
+                                <li key={item.at}>
+                                  {restPhrase(item.stars)} · {clock?.clock} · {clock?.ago}. {clock?.expect}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : null}
                         <div className="flex gap-1 px-2 pb-2">
                           <button type="button" onClick={() => toggleFavorite(stop.id)} className="rounded-full bg-paper px-2 py-1" aria-label="Save">
                             <Heart className={`size-3.5 ${favorites.includes(stop.id) ? "fill-warn text-warn" : "text-muted"}`} />
