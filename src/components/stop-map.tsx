@@ -6,6 +6,7 @@ function leafletApi(mod: typeof import("leaflet")) {
   const wrapped = mod as typeof import("leaflet") & { default?: typeof import("leaflet") };
   return typeof wrapped.map === "function" ? wrapped : wrapped.default ?? wrapped;
 }
+
 const STAR =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 14.7 9l6.3.6-4.8 4.2 1.5 6.1L12 16.8 6.3 19.9 7.8 13.8 3 9.6 9.3 9z"/></svg>';
 
@@ -19,15 +20,15 @@ export function StopMap({
   selectedId,
   onSelect,
   onBounds,
-  center,
   route = [],
+  you = null,
 }: {
   stops: Stop[];
   selectedId: string | null;
   onSelect: (id: string) => void;
   onBounds?: (bounds: { south: number; west: number; north: number; east: number }) => void;
-  center?: { lat: number; lon: number } | null;
   route?: { lat: number; lon: number }[];
+  you?: { lat: number; lon: number } | null;
 }) {
   const el = useRef<HTMLDivElement>(null);
   const mapRef = useRef<import("leaflet").Map | null>(null);
@@ -37,16 +38,19 @@ export function StopMap({
   onSelectRef.current = onSelect;
   onBoundsRef.current = onBounds;
   const [ready, setReady] = useState(false);
+  const frameKey = useRef("");
 
   useEffect(() => {
     let cancelled = false;
+    let observer: ResizeObserver | null = null;
+    const node = el.current;
     (async () => {
       const L = leafletApi(await import("leaflet"));
-      if (cancelled || !el.current || mapRef.current) return;
-      const map = L.map(el.current, { zoomControl: true }).setView([43.7, -79.4], 8);
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-        maxZoom: 19,
+      if (cancelled || !node || mapRef.current) return;
+      const map = L.map(node, { zoomControl: true }).setView([43.7, -79.4], 8);
+      L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+        attribution: "&copy; OpenStreetMap &copy; CARTO",
+        maxZoom: 18,
       }).addTo(map);
       map.on("moveend", () => {
         const bounds = map.getBounds();
@@ -59,29 +63,27 @@ export function StopMap({
       });
       mapRef.current = map;
       layerRef.current = L.layerGroup().addTo(map);
-      const report = () => {
-        const bounds = map.getBounds();
-        onBoundsRef.current?.({
-          south: bounds.getSouth(),
-          west: bounds.getWest(),
-          north: bounds.getNorth(),
-          east: bounds.getEast(),
-        });
-      };
-      map.whenReady(() => {
-        map.invalidateSize();
-        report();
-      });
-      setReady(true);
+      const redraw = () => map.invalidateSize();
+      observer = new ResizeObserver(redraw);
+      observer.observe(node);
+      window.setTimeout(redraw, 80);
+      if (!cancelled) setReady(true);
     })();
     return () => {
       cancelled = true;
+      observer?.disconnect();
       mapRef.current?.remove();
       mapRef.current = null;
       layerRef.current = null;
       setReady(false);
     };
   }, []);
+
+  const routeKey = route.length > 1 ? `${route.length}:${route[0].lat.toFixed(3)},${route[0].lon.toFixed(3)}:${route[route.length - 1].lat.toFixed(3)},${route[route.length - 1].lon.toFixed(3)}` : "";
+  const nearKey = stops
+    .slice(0, 8)
+    .map((stop) => stop.id)
+    .join(",");
 
   useEffect(() => {
     const map = mapRef.current;
@@ -92,7 +94,21 @@ export function StopMap({
       const L = leafletApi(await import("leaflet"));
       if (cancelled) return;
       layer.clearLayers();
-      const points: import("leaflet").LatLngExpression[] = [];
+      if (route.length > 1) {
+        const line = route.map((point) => [point.lat, point.lon] as import("leaflet").LatLngExpression);
+        L.polyline(line, { color: "#0f766e", weight: 5, opacity: 0.9 }).addTo(layer);
+        L.circleMarker(line[0], { radius: 7, color: "#062a33", fillColor: "#1eb8b0", fillOpacity: 1, weight: 2 }).addTo(layer);
+        L.circleMarker(line[line.length - 1], { radius: 7, color: "#062a33", fillColor: "#e8a317", fillOpacity: 1, weight: 2 }).addTo(layer);
+      }
+      if (you) {
+        const icon = L.divIcon({
+          className: "pin-wrap",
+          iconSize: [18, 18],
+          iconAnchor: [9, 9],
+          html: '<div class="you-pin" title="You"></div>',
+        });
+        L.marker([you.lat, you.lon], { icon, title: "You", zIndexOffset: 800, interactive: false }).addTo(layer);
+      }
       for (const stop of stops) {
         const icon = L.divIcon({
           className: "pin-wrap",
@@ -100,55 +116,44 @@ export function StopMap({
           iconAnchor: [14, 14],
           html: `<div class="${pinClass(stop, stop.id === selectedId)}">${STAR}</div>`,
         });
-        L.marker([stop.lat, stop.lon], { icon, title: stop.name })
+        L.marker([stop.lat, stop.lon], { icon, title: stop.name, zIndexOffset: stop.id === selectedId ? 700 : 0 })
           .on("click", () => onSelectRef.current(stop.id))
           .addTo(layer);
-        points.push([stop.lat, stop.lon]);
       }
-      if (route.length > 1) {
-        const line = L.polyline(
-          route.map((point) => [point.lat, point.lon] as [number, number]),
-          { color: "#0b6b63", weight: 6, opacity: 1 },
-        ).addTo(layer);
-        const start = route[0];
-        const end = route[route.length - 1];
-        L.circleMarker([start.lat, start.lon], { radius: 7, color: "#0b1520", weight: 2, fillColor: "#14c4b8", fillOpacity: 1 }).addTo(layer);
-        L.circleMarker([end.lat, end.lon], { radius: 7, color: "#0b1520", weight: 2, fillColor: "#e8a317", fillOpacity: 1 }).addTo(layer);
-        map.fitBounds(line.getBounds().pad(0.25));
-      } else if (points.length === 1) map.panTo(points[0]);
+      const signature = routeKey || `${you ? `${you.lat.toFixed(2)},${you.lon.toFixed(2)}` : "map"}:${nearKey}`;
+      if (signature && frameKey.current !== signature) {
+        frameKey.current = signature;
+        const points: import("leaflet").LatLngExpression[] = [];
+        if (route.length > 1) points.push(...route.map((point) => [point.lat, point.lon] as import("leaflet").LatLngExpression));
+        else {
+          if (you) points.push([you.lat, you.lon]);
+          for (const stop of stops.slice(0, 8)) points.push([stop.lat, stop.lon]);
+        }
+        if (points.length > 1) map.fitBounds(L.latLngBounds(points), { padding: [32, 32], maxZoom: route.length > 1 ? 11 : 13 });
+        else if (points.length === 1) map.setView(points[0], 12);
+      }
       map.invalidateSize();
     })();
     return () => {
       cancelled = true;
     };
-  }, [ready, stops, selectedId, route]);
+  }, [ready, stops, selectedId, route, routeKey, you, nearKey]);
+
+  const seenSelection = useRef(false);
 
   useEffect(() => {
     const map = mapRef.current;
-    const node = el.current;
-    if (!ready || !map || !node) return;
-    const fix = () => map.invalidateSize();
-    fix();
-    const observer = new ResizeObserver(fix);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [ready]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!ready || !map || !center) return;
-    map.flyTo([center.lat, center.lon], Math.max(map.getZoom(), 10), { duration: 0.4 });
-  }, [ready, center]);
-
-  const lastFly = useRef<string | null>(null);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!ready || !map || !selectedId || lastFly.current === selectedId) return;
+    if (!ready || !map || !selectedId) return;
+    if (!seenSelection.current) {
+      seenSelection.current = true;
+      return;
+    }
     const selected = stops.find((stop) => stop.id === selectedId);
     if (!selected) return;
-    lastFly.current = selectedId;
-    map.flyTo([selected.lat, selected.lon], Math.max(map.getZoom(), 8), { duration: 0.45 });
+    const point = map.latLngToContainerPoint([selected.lat, selected.lon]);
+    const size = map.getSize();
+    const inside = point.x > 24 && point.y > 24 && point.x < size.x - 24 && point.y < size.y - 24;
+    if (!inside) map.panTo([selected.lat, selected.lon], { animate: true });
   }, [ready, selectedId, stops]);
 
   return <div ref={el} className="absolute inset-0" />;

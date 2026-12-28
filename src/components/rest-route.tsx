@@ -651,8 +651,8 @@ export function RestRouteApp() {
           }}
         />
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <section className="shrink-0 border-b border-line bg-card px-4 py-4 sm:px-6">
+        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,38rem)_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)]">
+          <section className="order-1 border-b border-line bg-card px-4 py-4 sm:px-6 lg:col-start-1 lg:row-start-1">
             <h1 className="text-2xl font-extrabold tracking-tight text-ink">Where are you headed?</h1>
             <p className="mt-1 text-sm text-muted">Allow location for the nearest stops, or type two places to plan a drive. Filters match that list.</p>
             <TripPlanner
@@ -729,7 +729,8 @@ export function RestRouteApp() {
             </div>
           </section>
 
-          <section className="shrink-0 border-b border-line bg-card px-3 py-3 sm:px-5">
+          <div className="order-3 min-h-0 lg:col-start-1 lg:row-start-2 lg:overflow-y-auto">
+          <section className="border-b border-line bg-card px-3 py-3 sm:px-5">
             <div className="flex flex-col gap-2 lg:flex-row">
               <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-line px-3">
                 <Search className="size-4 text-muted" />
@@ -868,8 +869,8 @@ export function RestRouteApp() {
             </div>
           </section>
 
-          <div className="grid lg:grid-cols-[22rem_1fr]">
-            <aside className="max-h-[70vh] overflow-y-auto border-b border-line bg-paper lg:max-h-[70vh] lg:border-b-0 lg:border-r">
+          <div className="border-b border-line bg-paper lg:border-b-0">
+            <aside className="max-h-[70vh] overflow-y-auto border-b border-line bg-paper lg:max-h-none lg:border-b-0">
                 <div className="flex items-center justify-between px-4 py-3">
                   <h2 className="font-bold">{route.length > 1 ? "Stops on this drive" : here ? "Nearest to you" : "Rest stops"}</h2>
                   <span className="text-sm text-muted">{visible.length}</span>
@@ -946,23 +947,22 @@ export function RestRouteApp() {
                   )}
                 </div>
               </aside>
-          <section className="relative h-[70vh] min-h-[22rem] w-full overflow-hidden bg-[#d5dde6]">
+          </div>
+          {note ? <p className="bg-mint px-4 py-2 text-sm text-teal-deep">{note}</p> : null}
+          </div>
+          <section className="relative order-2 h-[48vh] min-h-[16rem] w-full overflow-hidden bg-[#d5dde6] lg:order-none lg:col-start-2 lg:row-span-2 lg:h-full lg:min-h-0">
             <StopMap
               stops={visible}
               selectedId={selectedId}
               onSelect={setSelectedId}
               onBounds={(bounds) => boundsHandler.current(bounds)}
-              center={route.length ? null : here}
+              you={here}
               route={route}
             />
             <p className="pointer-events-none absolute left-3 top-3 z-[500] rounded-full bg-card px-3 py-1 text-xs font-bold text-navy shadow">
-              {route.length > 1 ? "Driving route" : "Map"}
+              {route.length > 1 ? "Driving route" : here ? "Near you" : "Map"}
             </p>
           </section>
-          </div>
-
-          {note ? <p className="shrink-0 bg-mint px-4 py-2 text-sm text-teal-deep">{note}</p> : null}
-
         </div>
       )}
 

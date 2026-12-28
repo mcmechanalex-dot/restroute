@@ -1,24 +1,25 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --color-navy: #0b1520;
-  --color-ink: #101828;
-  --color-muted: #667085;
-  --color-paper: #f4f6f8;
+  --font-sans: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Fraunces", Georgia, serif;
+  --color-navy: #062a33;
+  --color-ink: #10232a;
+  --color-muted: #5d7178;
+  --color-paper: #f3f6f6;
   --color-card: #ffffff;
-  --color-line: #e6eaef;
-  --color-teal: #14c4b8;
-  --color-teal-deep: #0e8f86;
-  --color-mint: #e7f6f4;
-  --color-green: #0f8a5f;
-  --color-green-deep: #0c6e4c;
+  --color-line: #d9e3e4;
+  --color-teal: #1eb8b0;
+  --color-teal-deep: #0d7c78;
+  --color-mint: #e5f5f3;
+  --color-green: #0e7c6b;
+  --color-green-deep: #0a5f52;
   --color-gold: #e8a317;
   --color-good: #15964a;
   --color-mid: #e0a106;
   --color-low: #ef8a2a;
-  --color-warn: #f4b000;
-  --radius-card: 0.875rem;
+  --color-warn: #c2410c;
+  --radius-card: 1rem;
 }
 
 @layer base {
@@ -26,10 +27,18 @@
   [role="button"]:not(:disabled) {
     cursor: pointer;
   }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
   body {
     font-family: var(--font-sans);
     background: var(--color-paper);
     color: var(--color-ink);
+  }
+  h1,
+  h2 {
+    text-wrap: balance;
   }
 }
 
@@ -37,14 +46,23 @@
   height: 100%;
   width: 100%;
   overflow: hidden;
-  background: #d5dde6;
+  background: var(--color-paper);
   font-family: var(--font-sans);
-  z-index: 0;
 }
 
-.leaflet-container img.leaflet-tile {
-  mix-blend-mode: normal !important;
+.leaflet-container img,
+.leaflet-container canvas {
   max-width: none !important;
+  max-height: none !important;
+}
+
+.you-pin {
+  width: 1.1rem;
+  height: 1.1rem;
+  border-radius: 999px;
+  background: #2563eb;
+  border: 3px solid #fff;
+  box-shadow: 0 0 0 6px rgb(37 99 235 / 0.28);
 }
 
 .pin-wrap {
@@ -61,7 +79,7 @@
   border-radius: 999px;
   border: 2px solid var(--color-card);
   color: var(--color-card);
-  box-shadow: 0 2px 8px rgb(11 21 32 / 0.28);
+  box-shadow: 0 2px 8px rgb(6 42 51 / 0.28);
 }
 
 .pin svg {
