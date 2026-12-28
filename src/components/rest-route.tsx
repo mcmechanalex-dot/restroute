@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ChevronRight, ClipboardList, CloudSun, Heart, MapPin, Plus, Route, Search, SlidersHorizontal, Star, Volume2 } from "lucide-react";
+import { ChevronRight, ClipboardList, CloudSun, Heart, MapPin, Plus, Route, Search, SlidersHorizontal, Star } from "lucide-react";
 import {
   CHECKLIST_NEEDS,
   CORRIDORS,
@@ -141,6 +141,7 @@ function meetsNeed(stop: Stop, need: Amenity) {
 }
 
 const QUICK_FILTERS = ["restroom", "accessible", "fuel", "food", "ev", "picnic", "open", "dogpark"];
+const SPARSE_FILTERS = ["heated", "showers", "wifi", "truck", "rv", "changing", "family", "free", "dump"];
 
 function nearRoute(stop: Stop, route: { lat: number; lon: number }[]) {
   if (route.length < 2) return true;
@@ -207,7 +208,6 @@ export function RestRouteApp() {
   const [searching, setSearching] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [lookAt, setLookAt] = useState<{ lat: number; lon: number; label: string; token: number } | null>(null);
-  const [showFilters, setShowFilters] = useState(false);
   const [ownPhotos, setOwnPhotos] = useState<Record<string, string>>({});
   const [activeIdea, setActiveIdea] = useState<string | null>(null);
   const [mapBounds, setMapBounds] = useState<MapBounds | null>(null);
@@ -265,6 +265,9 @@ export function RestRouteApp() {
     return merged;
   }, [added, live, filterHits]);
 
+  const lookAtRef = useRef(lookAt);
+  lookAtRef.current = lookAt;
+
   useEffect(() => {
     const boundsRef: { current: MapBounds | null } = { current: null };
     let timer = 0;
@@ -274,6 +277,12 @@ export function RestRouteApp() {
         const result = await getLivePlaces({ data: bounds });
         if (stopped) return;
         if (result.stops.length) {
+          const focus = lookAtRef.current;
+          if (focus) {
+            const midLat = (bounds.south + bounds.north) / 2;
+            const midLon = (bounds.west + bounds.east) / 2;
+            if (kmBetween(focus.lat, focus.lon, midLat, midLon) > 80) return;
+          }
           setLive(result.stops);
           setPlaceChanges(watchPlaceChanges(bounds, result.stops));
           localStorage.setItem(CACHE_KEY, JSON.stringify(result.stops));
@@ -376,17 +385,19 @@ export function RestRouteApp() {
       setFilterLoading(false);
       return;
     }
-    if (!onRoute && locateState === "pending") {
+    if (!onRoute && !lookAt && locateState === "pending") {
       setFilterLoading(true);
       return;
     }
     const origin = onRoute
       ? (here ?? route[0])
-      : locateState === "ready" && here
-        ? here
-        : mapBounds
-          ? { lat: (mapBounds.north + mapBounds.south) / 2, lon: (mapBounds.east + mapBounds.west) / 2 }
-          : null;
+      : lookAt
+        ? { lat: lookAt.lat, lon: lookAt.lon }
+        : locateState === "ready" && here
+          ? here
+          : mapBounds
+            ? { lat: (mapBounds.north + mapBounds.south) / 2, lon: (mapBounds.east + mapBounds.west) / 2 }
+            : null;
     if (!origin) {
       setFilterLoading(false);
       return;
@@ -418,20 +429,25 @@ export function RestRouteApp() {
           if (nearest[0]) {
             setSelectedId((current) => (nearest.some((stop) => stop.id === current) ? current : nearest[0].id));
           }
+          const placeName = lookAt?.label.split(",")[0];
           const kindLabel = asked.length ? asked.join(", ") : "stops";
           const cells = nearest.length ? cellsCovered(nearest) : 0;
           setNote(
             nearest.length
               ? onRoute
                 ? `${nearest.length} ${asked.length ? `${asked.join(", ")} ` : ""}stops along this drive, nearest to you first.`
-                : locateState === "ready"
-                  ? `${nearest.length} ${kindLabel} nearest to you, from ${cells} map ${cells === 1 ? "cell" : "cells"}.`
-                  : `${nearest.length} ${kindLabel} in this map area. Allow location for places nearest to you.`
+                : placeName
+                  ? `${nearest.length} ${kindLabel} near ${placeName}.`
+                  : locateState === "ready"
+                    ? `${nearest.length} ${kindLabel} nearest to you, from ${cells} map ${cells === 1 ? "cell" : "cells"}.`
+                    : `${nearest.length} ${kindLabel} in this map area. Allow location for places nearest to you.`
               : onRoute
                 ? `No ${asked.length ? asked.join(", ") : "rest"} stops were found along this drive.`
-                : locateState === "ready"
-                  ? `No ${asked.length ? asked.join(", ") : "matching"} places were found near you. Try another filter.`
-                  : "Allow location to list the nearest stops.",
+                : placeName
+                  ? `No ${asked.length ? asked.join(", ") : "matching"} places were found near ${placeName}.`
+                  : locateState === "ready"
+                    ? `No ${asked.length ? asked.join(", ") : "matching"} places were found near you. Try another filter.`
+                    : "Allow location to list the nearest stops.",
           );
         })
         .catch(() => {
@@ -445,11 +461,9 @@ export function RestRouteApp() {
       stopped = true;
       window.clearTimeout(timer);
     };
-  }, [filters, checklist, here, region, route, routeKey, boundsKey, evNetwork, locateState, diets]);
+  }, [filters, checklist, here, region, route, routeKey, boundsKey, evNetwork, locateState, diets, lookAt]);
 
   const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const placeFilters = filters.filter((id) => !["all", "saved", "clean", "safety", "open"].includes(id));
     const pool = [...stops];
     const keep = (stop: Stop) => {
       if (hideAds && stop.sponsored) return false;
@@ -472,30 +486,28 @@ export function RestRouteApp() {
       if (filters.includes("restroom") && !meetsNeed(stop, "restroom")) return false;
       if (filters.includes("accessible") && !stop.amenities.includes("accessible")) return false;
       if (filters.includes("familyeats") && !stop.amenities.includes("familyeats")) return false;
-      const placeFilters = filters.filter((id) => !["all", "saved", "clean", "safety", "open", "familyeats", "restroom", "accessible"].includes(id));
-      if (placeFilters.length) {
+      const chosenFilters = filters.filter((id) => !["all", "saved", "clean", "safety", "open", "familyeats", "restroom", "accessible"].includes(id));
+      if (chosenFilters.length) {
         const blob = `${stop.name} ${(stop.tags || []).join(" ")} ${stop.tip || ""} ${stop.highway}`.toLowerCase();
-        const hit = placeFilters.some((chosen) => {
+        const hit = chosenFilters.every((chosen) => {
           if (stop.amenities.includes(chosen as Amenity)) return true;
           const words = chosen === "dogpark" ? "dog park" : chosen === "scenic" ? "viewpoint" : chosen;
           return blob.includes(words);
         });
         if (!hit) return false;
       }
-      if (!needle) return true;
-      return `${stop.name} ${stop.location} ${stop.highway} ${stop.corridor} ${(stop.tags || []).join(" ")} ${stop.tip || ""}`.toLowerCase().includes(needle);
+      return true;
     };
     const matched = pool.filter(keep);
-    const ranked = checklist.length ? matched.filter((stop) => checklist.every((need) => meetsNeed(stop, need))) : [];
-    const shown = ranked.length ? ranked : matched;
+    const shown = checklist.length ? matched.filter((stop) => checklist.every((need) => meetsNeed(stop, need))) : matched;
     const origin = lookAt ?? here;
     if (origin && route.length < 2) {
       return [...shown].sort(
         (a, b) => kmBetween(origin.lat, origin.lon, a.lat, a.lon) - kmBetween(origin.lat, origin.lon, b.lat, b.lon),
       );
     }
-    return shown.sort((a, b) => relevance(b, corridor, filters, needle) - relevance(a, corridor, filters, needle) || b.rating - a.rating);
-  }, [stops, query, region, corridor, minRating, filters, favorites, hideAds, evNetwork, checklist, route, closures, tripPlan, activeIdea, filterHits, here, lookAt, diets]);
+    return shown.sort((a, b) => relevance(b, corridor, filters, "") - relevance(a, corridor, filters, "") || b.rating - a.rating);
+  }, [stops, region, corridor, minRating, filters, favorites, hideAds, evNetwork, checklist, route, closures, tripPlan, activeIdea, filterHits, here, lookAt, diets]);
 
   const showRail = filters.length > 0 ||
     corridor !== "All highways" ||
@@ -515,6 +527,23 @@ export function RestRouteApp() {
       ? `Gap alert: No highly rated stops on ${corridor} with these filters.`
       : "";
   const ratingTotal = stops.reduce((sum, stop) => sum + stop.reviews, 0) + ratings.length;
+
+  function distanceFrom(stop: Stop) {
+    const origin = route.length > 1 ? here : lookAt ?? here;
+    return origin ? formatAway(origin, stop) : stop.location;
+  }
+
+  const sparseMarks = [
+    ...FILTERS.filter((item) => SPARSE_FILTERS.includes(item.id) && filters.includes(item.id)).map((item) => item.label),
+    ...FOOD_DIETS.filter((diet) => diets.includes(diet.id)).map((diet) => diet.label),
+  ];
+  const emptyReason = checklist.length
+    ? "No place has every item on the checklist. Remove one and try again."
+    : sparseMarks.length
+      ? `No stops here are marked ${sparseMarks.join(", ")} on the public map. A blank mark usually means the detail was never added, not that the stop lacks it.`
+      : route.length > 1
+        ? "No places came back for this drive."
+        : "No matching places near you. Move the map or change a filter.";
 
   function toggleFavorite(id: string) {
     setFavorites((current) => {
@@ -552,18 +581,14 @@ export function RestRouteApp() {
   }
 
   function focusCleanest() {
-    const best = [...visible].sort((a, b) => b.clean - a.clean)[0];
+    const best = [...visible].filter((stop) => stop.clean >= 4).sort((a, b) => b.clean - a.clean)[0];
     if (!best) {
-      setNote("No clean stop matches the current filters.");
+      setNote("No stop here has a cleanliness rating of 4 or better.");
       return;
     }
     setSelectedId(best.id);
-    const message = `Next clean stop is ${best.name}, about ${best.distOffRoute ?? "nearby"}. ${best.safetyNote ?? ""}`.trim();
-    setNote(message);
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(new SpeechSynthesisUtterance(message));
-    }
+    setSheet("peek");
+    setNote(`Next clean stop is ${best.name}. ${best.safetyNote ?? ""}`.trim());
   }
 
   function addSponsored(draft: { name: string; corridor: string; discount: string; message: string; amenities: Amenity[] }) {
@@ -709,7 +734,6 @@ export function RestRouteApp() {
       setDestText(dest);
       setLookAt(null);
       setSearchOpen(false);
-      setShowFilters(false);
       setShowMore(false);
       setSheet("peek");
       await suggestTrip({ start, dest });
@@ -721,7 +745,6 @@ export function RestRouteApp() {
       setSelectedId(named.id);
       setLookAt({ lat: named.lat, lon: named.lon, label: named.name, token: Date.now() });
       setSearchOpen(false);
-      setShowFilters(false);
       setSheet("peek");
       setNote(`Showing ${named.name}.`);
       return;
@@ -745,7 +768,6 @@ export function RestRouteApp() {
       setLookAt({ lat: place.lat, lon: place.lon, label: place.label, token: Date.now() });
       setQuery(place.label);
       setSearchOpen(false);
-      setShowFilters(false);
       setShowMore(false);
       setSheet("peek");
       setNote(`Showing stops near ${place.label}.`);
@@ -891,26 +913,13 @@ export function RestRouteApp() {
               </button>
               <button
                 type="button"
-                aria-pressed={showFilters}
-                onClick={() => setShowFilters((value) => !value)}
-                className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-semibold shadow ${showFilters || filters.length ? "bg-teal text-navy" : "bg-card text-navy"}`}
-              >
-                <SlidersHorizontal className="size-4" /> Filters
-              </button>
-              <button
-                type="button"
                 aria-pressed={showMore}
-                onClick={() => {
-                  setShowMore((value) => !value);
-                  setSheet("stops");
-                }}
+                onClick={() => setShowMore((value) => !value)}
                 className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-semibold shadow ${showMore ? "bg-teal text-navy" : "bg-card text-navy"}`}
               >
-                More filters
+                <SlidersHorizontal className="size-4" /> More
               </button>
             </div>
-            {searchOpen || showFilters ? (
-            <>
             <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1">
               {FILTERS.filter((item) => QUICK_FILTERS.includes(item.id)).map((item) => (
                 <button
@@ -950,94 +959,9 @@ export function RestRouteApp() {
                 </button>
               </div>
             ) : null}
-            </>
-            ) : null}
-            {showWeather ? (
-              <p className="pointer-events-auto max-w-md rounded-2xl bg-card/95 px-3 py-2 text-xs text-ink shadow">
-                {areaWeather?.summary || "Checking the weather…"}
-              </p>
-            ) : null}
-            {note ? <p className="pointer-events-auto max-w-md rounded-2xl bg-mint px-3 py-2 text-xs text-teal-deep shadow">{note}</p> : null}
-          </div>
-
-          <p className="pointer-events-auto absolute inset-x-0 bottom-0 z-[600] bg-navy/92 px-3 py-1.5 text-center text-[11px] leading-5 text-card/90 lg:left-[25rem]">
-            Places ©{" "}
-            <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
-              OpenStreetMap
-            </a>{" "}
-            contributors · Map tiles © Esri · <a className="underline" href="/privacy">Privacy</a>
-            {" · "}
-            <a className="underline" href="/terms">Terms</a>
-          </p>
-          <aside
-            className={`absolute inset-x-0 bottom-8 z-[500] flex flex-col rounded-t-3xl bg-card shadow-[0_-12px_40px_rgb(6_42_51/0.18)] ${
-              sheet === "peek" ? "h-[9.25rem]" : sheet === "stops" ? "h-[min(62dvh,34rem)]" : "h-[min(78dvh,42rem)]"
-            } lg:bottom-4 lg:left-4 lg:right-auto lg:top-4 lg:h-auto lg:max-h-[calc(100%-2rem)] lg:w-[23rem] lg:rounded-3xl`}
-          >
-            <button
-              type="button"
-              onClick={() => setSheet((current) => (current === "peek" ? "stops" : "peek"))}
-              className="flex items-center justify-center gap-2 py-2 text-sm font-semibold text-navy lg:hidden"
-              aria-label={sheet === "peek" ? "Show the stop list" : "Show the map"}
-            >
-              <span className="h-1.5 w-10 rounded-full bg-line" />
-              {searchOpen && sheet === "peek" ? "See stops" : null}
-            </button>
-            <div className="flex items-center justify-between gap-2 px-4 pb-2">
-              <div className="min-w-0">
-                <h2 className="truncate font-bold">{route.length > 1 ? "Stops on this drive" : here ? "Nearest to you" : "Rest stops"}</h2>
-                <p className="text-xs text-muted">{filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} places`}</p>
-              </div>
-              <div className="flex shrink-0 gap-1">
-                <button
-                  type="button"
-                  onClick={() => setSheet((current) => (current === "stops" ? "peek" : "stops"))}
-                  className="rounded-full bg-paper px-3 py-1.5 text-xs font-semibold lg:hidden"
-                >
-                  {sheet === "peek" ? "List" : "Map"}
-                </button>
-              </div>
-            </div>
-            {sheet === "peek" && featured ? (
-              <div className="mx-3 mb-3 flex items-center gap-2 lg:hidden">
-              <button type="button" onClick={() => setSheet("stops")} className="flex min-w-0 flex-1 items-center gap-3 text-left">
-                <img src={placePhoto(featured, ownPhotos[featured.id])} alt="" className="size-14 shrink-0 rounded-xl object-cover" />
-                <span className="min-w-0">
-                  <span className="block truncate font-bold">{featured.name}</span>
-                  <span className="block truncate text-xs text-muted">{here ? formatAway(here, featured) : featured.location}</span>
-                  <span className="block truncate text-xs font-semibold text-teal-deep">
-                    {timedVisit(featured).timed ? `${timedVisit(featured).timed?.ago} · ${timedVisit(featured).timed?.expect}` : "No timed visit yet"}
-                  </span>
-                </span>
-                <ChevronRight className="size-4 shrink-0 text-muted" />
-              </button>
-              <a href={directionsUrl(featured)} target="_blank" rel="noreferrer" className="shrink-0 rounded-full bg-teal px-3 py-2 text-xs font-semibold text-navy">
-                Directions
-              </a>
-              </div>
-            ) : null}
-            <div className={`min-h-0 flex-1 overflow-y-auto px-3 pb-4 ${sheet === "peek" ? "hidden lg:block" : ""}`}>
-              {route.length > 1 && tripPlan?.ideas.length ? (
-                <div className="mb-3 grid gap-2">
-                  {tripPlan.ideas.map((idea) => (
-                    <button
-                      key={idea.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveIdea(idea.id);
-                        if (idea.stops[0]) setSelectedId(idea.stops[0].id);
-                      }}
-                      className={`rounded-xl p-3 text-left ${activeIdea === idea.id ? "bg-teal text-navy" : "bg-paper"}`}
-                    >
-                      <p className="text-sm font-bold">{idea.title}</p>
-                      <p className="mt-1 text-xs">{idea.why}</p>
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              {showMore ? (
-                <div className="mb-3 rounded-2xl bg-paper p-3">
-                  <div className="grid grid-cols-2 gap-2">
+            {showMore ? (
+              <div className="pointer-events-auto max-h-[42dvh] max-w-xl overflow-y-auto rounded-3xl bg-card p-3 shadow-lg">
+                <div className="grid grid-cols-2 gap-2">
                     <select value={region} onChange={(event) => setRegion(event.target.value as "Canada + USA" | Region)} className="h-10 rounded-xl border border-line bg-card px-2 text-sm">
                       <option>Canada + USA</option>
                       <option>Canada</option>
@@ -1095,7 +1019,7 @@ export function RestRouteApp() {
                       <ClipboardList className="size-3.5" /> Checklist
                     </button>
                     <button type="button" onClick={focusCleanest} className="inline-flex items-center gap-1 rounded-full bg-teal-deep px-3 py-1 text-xs font-semibold text-card">
-                      <Volume2 className="size-3.5" /> Next clean stop
+                      Next clean stop
                     </button>
                     <button type="button" onClick={() => setShowAdd(true)} className="inline-flex items-center gap-1 rounded-full bg-green px-3 py-1 text-xs font-semibold text-card">
                       <Plus className="size-3.5" /> Add a rest area
@@ -1126,6 +1050,90 @@ export function RestRouteApp() {
                       </button>
                     ) : null}
                   </div>
+                
+              </div>
+            ) : null}
+            {showWeather ? (
+              <p className="pointer-events-auto max-w-md rounded-2xl bg-card/95 px-3 py-2 text-xs text-ink shadow">
+                {areaWeather?.summary || "Checking the weather…"}
+              </p>
+            ) : null}
+            {note ? <p className="pointer-events-auto max-w-md rounded-2xl bg-mint px-3 py-2 text-xs text-teal-deep shadow">{note}</p> : null}
+          </div>
+
+          <p className="pointer-events-auto absolute inset-x-0 bottom-0 z-[600] bg-navy/92 px-3 py-1.5 text-center text-[11px] leading-5 text-card/90 lg:left-[25rem]">
+            Places ©{" "}
+            <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
+              OpenStreetMap
+            </a>{" "}
+            contributors · Map tiles © Esri · <a className="underline" href="/privacy">Privacy</a>
+            {" · "}
+            <a className="underline" href="/terms">Terms</a>
+          </p>
+          <aside
+            className={`absolute inset-x-0 bottom-8 z-[500] flex flex-col rounded-t-3xl bg-card shadow-[0_-12px_40px_rgb(6_42_51/0.18)] ${
+              sheet === "peek" ? "h-[9.25rem]" : sheet === "stops" ? "h-[min(62dvh,34rem)]" : "h-[min(78dvh,42rem)]"
+            } lg:bottom-4 lg:left-4 lg:right-auto lg:top-4 lg:h-auto lg:max-h-[calc(100%-2rem)] lg:w-[23rem] lg:rounded-3xl`}
+          >
+            <button
+              type="button"
+              onClick={() => setSheet((current) => (current === "peek" ? "stops" : "peek"))}
+              className="flex items-center justify-center gap-2 py-2 text-sm font-semibold text-navy lg:hidden"
+              aria-label={sheet === "peek" ? "Show the stop list" : "Show the map"}
+            >
+              <span className="h-1.5 w-10 rounded-full bg-line" />
+              {searchOpen && sheet === "peek" ? "See stops" : null}
+            </button>
+            <div className="flex items-center justify-between gap-2 px-4 pb-2">
+              <div className="min-w-0">
+                <h2 className="truncate font-bold">{route.length > 1 ? "Stops on this drive" : lookAt ? `Near ${lookAt.label.split(",")[0]}` : here ? "Nearest to you" : "Rest stops"}</h2>
+                <p className="text-xs text-muted">{filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} places`}</p>
+              </div>
+              <div className="flex shrink-0 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSheet((current) => (current === "stops" ? "peek" : "stops"))}
+                  className="rounded-full bg-paper px-3 py-1.5 text-xs font-semibold lg:hidden"
+                >
+                  {sheet === "peek" ? "List" : "Map"}
+                </button>
+              </div>
+            </div>
+            {sheet === "peek" && featured ? (
+              <div className="mx-3 mb-3 flex items-center gap-2 lg:hidden">
+              <button type="button" onClick={() => setSheet("stops")} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                <img src={placePhoto(featured, ownPhotos[featured.id])} alt="" className="size-14 shrink-0 rounded-xl object-cover" />
+                <span className="min-w-0">
+                  <span className="block truncate font-bold">{featured.name}</span>
+                  <span className="block truncate text-xs text-muted">{distanceFrom(featured)}</span>
+                  <span className="block truncate text-xs font-semibold text-teal-deep">
+                    {timedVisit(featured).timed ? `${timedVisit(featured).timed?.ago} · ${timedVisit(featured).timed?.expect}` : "No timed visit yet"}
+                  </span>
+                </span>
+                <ChevronRight className="size-4 shrink-0 text-muted" />
+              </button>
+              <a href={directionsUrl(featured)} target="_blank" rel="noreferrer" className="shrink-0 rounded-full bg-teal px-3 py-2 text-xs font-semibold text-navy">
+                Directions
+              </a>
+              </div>
+            ) : null}
+            <div className={`min-h-0 flex-1 overflow-y-auto px-3 pb-4 ${sheet === "peek" ? "hidden lg:block" : ""}`}>
+              {route.length > 1 && tripPlan?.ideas.length ? (
+                <div className="mb-3 grid gap-2">
+                  {tripPlan.ideas.map((idea) => (
+                    <button
+                      key={idea.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveIdea(idea.id);
+                        if (idea.stops[0]) setSelectedId(idea.stops[0].id);
+                      }}
+                      className={`rounded-xl p-3 text-left ${activeIdea === idea.id ? "bg-teal text-navy" : "bg-paper"}`}
+                    >
+                      <p className="text-sm font-bold">{idea.title}</p>
+                      <p className="mt-1 text-xs">{idea.why}</p>
+                    </button>
+                  ))}
                 </div>
               ) : null}
               {driveStops.length ? (
@@ -1140,11 +1148,11 @@ export function RestRouteApp() {
               ) : null}
               {filterLoading && visible.length === 0 ? (
                 <p className="rounded-2xl border border-dashed border-line p-4 text-sm text-muted">
-                  {route.length > 1 ? "Finding places along this drive…" : "Loading the nearest places…"}
+                  {route.length > 1 ? "Finding places along this drive…" : lookAt ? `Loading places near ${lookAt.label.split(",")[0]}…` : "Loading the nearest places…"}
                 </p>
               ) : visible.length === 0 ? (
                 <p className="rounded-2xl border border-dashed border-line p-4 text-sm text-muted">
-                  {route.length > 1 ? "No places came back for this drive." : "No matching places near you. Move the map or change a filter."}
+                  {emptyReason}
                 </p>
               ) : (
                 <div className="flex flex-col gap-2">
@@ -1157,7 +1165,7 @@ export function RestRouteApp() {
                           <img src={placePhoto(stop, ownPhotos[stop.id])} alt="" className="h-20 w-24 shrink-0 rounded-xl object-cover" />
                           <span className="min-w-0 flex-1">
                             <span className="block truncate font-bold">{stop.name}</span>
-                            <span className="mt-0.5 block truncate text-xs text-muted">{here ? `${formatAway(here, stop)} · ` : ""}{stopKind(stop)}{stop.diets?.length ? ` · ${stop.diets.join(", ")}` : ""}</span>
+                            <span className="mt-0.5 block truncate text-xs text-muted">{distanceFrom(stop)} · {stopKind(stop)}{stop.diets?.length ? ` · ${stop.diets.join(", ")}` : ""}</span>
                             <span className="mt-1 flex items-center gap-1 text-xs text-muted">
                               <Star className="size-3.5 fill-gold text-gold" />
                               {visit ? scoreLine(visit.stars) : stop.reviews > 0 ? scoreLine(stop.rating) : "No rating yet"}
