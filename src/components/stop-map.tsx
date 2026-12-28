@@ -22,6 +22,7 @@ export function StopMap({
   onBounds,
   route = [],
   you = null,
+  focus = null,
 }: {
   stops: Stop[];
   selectedId: string | null;
@@ -29,6 +30,7 @@ export function StopMap({
   onBounds?: (bounds: { south: number; west: number; north: number; east: number }) => void;
   route?: { lat: number; lon: number }[];
   you?: { lat: number; lon: number } | null;
+  focus?: { lat: number; lon: number; token: number } | null;
 }) {
   const el = useRef<HTMLDivElement>(null);
   const mapRef = useRef<import("leaflet").Map | null>(null);
@@ -122,7 +124,7 @@ export function StopMap({
           .addTo(layer);
       }
       const signature = routeKey || `${you ? `${you.lat.toFixed(2)},${you.lon.toFixed(2)}` : "map"}:${nearKey}`;
-      if (signature && frameKey.current !== signature) {
+      if (!focus && signature && frameKey.current !== signature) {
         frameKey.current = signature;
         const points: import("leaflet").LatLngExpression[] = [];
         if (route.length > 1) points.push(...route.map((point) => [point.lat, point.lon] as import("leaflet").LatLngExpression));
@@ -138,7 +140,13 @@ export function StopMap({
     return () => {
       cancelled = true;
     };
-  }, [ready, stops, selectedId, route, routeKey, you, nearKey]);
+  }, [ready, stops, selectedId, route, routeKey, you, nearKey, focus]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map || !focus) return;
+    map.setView([focus.lat, focus.lon], 12);
+  }, [ready, focus]);
 
   const seenSelection = useRef(false);
 

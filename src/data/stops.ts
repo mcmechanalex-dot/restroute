@@ -5,6 +5,7 @@ export type Amenity =
   | "safety"
   | "accessible"
   | "open"
+  | "restroom"
   | "free"
   | "changing"
   | "showers"
@@ -16,6 +17,8 @@ export type Amenity =
   | "picnic"
   | "dump"
   | "family"
+  | "familyeats"
+  | "heated"
   | "truck"
   | "rv"
   | "beach"
@@ -65,6 +68,8 @@ export const FILTERS: { id: Amenity | "all"; label: string }[] = [
   { id: "free", label: "Free" },
   { id: "changing", label: "Changing station" },
   { id: "family", label: "Family washroom" },
+  { id: "familyeats", label: "Family friendly" },
+  { id: "heated", label: "Heated" },
   { id: "showers", label: "Showers" },
   { id: "wifi", label: "Wi-Fi" },
   { id: "fuel", label: "Fuel" },
@@ -95,7 +100,7 @@ export const EV_NETWORKS = [
 export const CHECKLIST_NEEDS: { id: Amenity; label: string }[] = [
   { id: "fuel", label: "Fuel" },
   { id: "food", label: "Food" },
-  { id: "open", label: "Restroom" },
+  { id: "restroom", label: "Restroom" },
   { id: "changing", label: "Baby changing" },
   { id: "pet", label: "Dog area" },
   { id: "picnic", label: "Picnic" },

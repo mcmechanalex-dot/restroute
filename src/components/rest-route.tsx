@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ChevronRight, ClipboardList, CloudSun, Heart, MapPin, Plus, Route, Search, SlidersHorizontal, Star, Volume2 } from "lucide-react";
 import {
   CHECKLIST_NEEDS,
@@ -21,12 +21,12 @@ import { RateDialog } from "@/components/rate-dialog";
 import { AdvertiseDialog } from "@/components/advertise-dialog";
 import { Dashboard } from "@/components/dashboard";
 import { PrivacyCopy, TermsCopy } from "@/components/legal-notices";
-import { TripPlanner } from "@/components/trip-planner";
 import { cellsCovered } from "@/lib/geo-index";
 import { placePhoto } from "@/lib/place-photo";
 import { recentCheckAt, reviewClock } from "@/lib/review-time";
 import { restPhrase } from "@/lib/rest-words";
-import { checkWeather, planTrip, type DietId, type TripConditions, type TripPlan } from "@/lib/trip-plan";
+import { checkWeather, findPlace, planTrip, FOOD_DIETS, type DietId, type TripConditions, type TripPlan } from "@/lib/trip-plan";
+import { OWNER_SESSION_KEY, checkOwnerSession, signInOwner } from "@/lib/owner-auth";
 
 type View = "explore" | "business" | "revenue";
 type FilterId = (typeof FILTERS)[number]["id"] | "saved";
@@ -36,7 +36,6 @@ const EXTRA_KEY = "restroute-added";
 const TERMS_KEY = "restroute_terms_accepted";
 const CHECK_KEY = "restroute-checklist";
 const RATE_KEY = "restroute-ratings";
-const OWNER_KEY = "restroute-owner";
 const CACHE_KEY = "restroute-offline-stops";
 const DRIVE_KEY = "restroute-drive-stops";
 const CLOSURE_KEY = "restroute-closures";
@@ -115,6 +114,28 @@ function formatAway(origin: { lat: number; lon: number }, stop: Stop) {
   return `${km < 10 ? km.toFixed(1) : Math.round(km)} km away`;
 }
 
+function scoreLine(stars: number) {
+  const score = Math.max(1, Math.min(5, Math.round(stars)));
+  const phrase = restPhrase(score);
+  return phrase ? `${score} · ${phrase}` : String(score);
+}
+
+function directionsUrl(stop: Stop) {
+  const apple = typeof navigator !== "undefined" && /iPhone|iPad|Macintosh/.test(navigator.userAgent);
+  return apple
+    ? `https://maps.apple.com/?daddr=${stop.lat},${stop.lon}&dirflg=d`
+    : `https://www.google.com/maps/dir/?api=1&destination=${stop.lat},${stop.lon}`;
+}
+
+function meetsNeed(stop: Stop, need: Amenity) {
+  if (need === "restroom") {
+    return stop.amenities.includes("restroom") || /rest area|rest stop|services/i.test(`${stop.name} ${stop.highway}`);
+  }
+  return stop.amenities.includes(need);
+}
+
+const QUICK_FILTERS = ["fuel", "food", "ev", "picnic", "open", "dogpark"];
+
 function nearRoute(stop: Stop, route: { lat: number; lon: number }[]) {
   if (route.length < 2) return true;
   const step = Math.max(1, Math.floor(route.length / 70));
@@ -154,6 +175,11 @@ export function RestRouteApp() {
   const [note, setNote] = useState("");
   const [accountNote, setAccountNote] = useState(false);
   const [owner, setOwner] = useState(false);
+  const [showOwnerLogin, setShowOwnerLogin] = useState(false);
+  const [ownerName, setOwnerName] = useState("");
+  const [ownerPassword, setOwnerPassword] = useState("");
+  const [ownerError, setOwnerError] = useState("");
+  const [ownerBusy, setOwnerBusy] = useState(false);
   const [live, setLive] = useState<Stop[]>([]);
   const [liveInfo, setLiveInfo] = useState<LivePlaces | null>(null);
   const [placeChanges, setPlaceChanges] = useState<PlaceChanges | null>(null);
@@ -171,8 +197,10 @@ export function RestRouteApp() {
   const [areaWeather, setAreaWeather] = useState<TripConditions | null>(null);
   const [showWeather, setShowWeather] = useState(false);
   const [sheet, setSheet] = useState<"peek" | "stops" | "plan">("peek");
-  const [finder, setFinder] = useState<"stop" | "route">("stop");
   const [searchOpen, setSearchOpen] = useState(true);
+  const [searching, setSearching] = useState(false);
+  const [showMore, setShowMore] = useState(false);
+  const [lookAt, setLookAt] = useState<{ lat: number; lon: number; label: string; token: number } | null>(null);
   const [showFilters, setShowFilters] = useState(false);
   const [ownPhotos, setOwnPhotos] = useState<Record<string, string>>({});
   const [activeIdea, setActiveIdea] = useState<string | null>(null);
@@ -198,12 +226,14 @@ export function RestRouteApp() {
       setAdded([]);
     }
     if (!localStorage.getItem(TERMS_KEY)) setShowTerms(true);
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("owner") === "1") {
-      localStorage.setItem(OWNER_KEY, "1");
-      setOwner(true);
-    } else if (localStorage.getItem(OWNER_KEY) === "1") {
-      setOwner(true);
+    const token = localStorage.getItem(OWNER_SESSION_KEY) || "";
+    if (token) {
+      checkOwnerSession({ data: { token } })
+        .then((result) => {
+          if (result.ok) setOwner(true);
+          else localStorage.removeItem(OWNER_SESSION_KEY);
+        })
+        .catch(() => localStorage.removeItem(OWNER_SESSION_KEY));
     }
     try {
       const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || "[]");
@@ -333,7 +363,10 @@ export function RestRouteApp() {
   useEffect(() => {
     const onRoute = route.length > 1;
     const kinds = searchKinds(filters, checklist, onRoute, evNetwork);
-    if (!kinds.length) {
+    const foodOn = filters.includes("food") || checklist.includes("food");
+    const dietKinds = foodOn ? diets : [];
+    const askedKinds = [...(dietKinds.length ? kinds.filter((kind) => kind !== "food") : kinds), ...dietKinds].slice(0, 6);
+    if (!askedKinds.length) {
       setFilterLoading(false);
       return;
     }
@@ -363,7 +396,7 @@ export function RestRouteApp() {
         data: {
           lat: origin.lat,
           lon: origin.lon,
-          kinds,
+          kinds: askedKinds,
           country,
           points,
         },
@@ -406,7 +439,7 @@ export function RestRouteApp() {
       stopped = true;
       window.clearTimeout(timer);
     };
-  }, [filters, checklist, here, region, route, routeKey, boundsKey, evNetwork, locateState]);
+  }, [filters, checklist, here, region, route, routeKey, boundsKey, evNetwork, locateState, diets]);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -414,7 +447,8 @@ export function RestRouteApp() {
     const pool = [...stops];
     const keep = (stop: Stop) => {
       if (hideAds && stop.sponsored) return false;
-      if (here && route.length < 2 && kmBetween(here.lat, here.lon, stop.lat, stop.lon) > 70) return false;
+      const near = route.length > 1 ? null : lookAt ?? here;
+      if (near && kmBetween(near.lat, near.lon, stop.lat, stop.lon) > 70) return false;
       if (route.length > 1 && !nearRoute(stop, route)) return false;
       if (region !== "Canada + USA" && stop.region !== region) return false;
       if (corridor !== "All highways" && stop.corridor !== "All" && stop.corridor !== corridor && !stop.highway.toLowerCase().includes(corridor.toLowerCase())) return false;
@@ -423,12 +457,14 @@ export function RestRouteApp() {
       if (filters.includes("saved") && !favorites.includes(stop.id)) return false;
       if (filters.includes("clean") && stop.clean > 0 && stop.clean < 4) return false;
       if (filters.includes("safety") && stop.safety > 0 && stop.safety < 4) return false;
+      if (filters.includes("food") && diets.length && !diets.every((diet) => stop.diets?.includes(diet))) return false;
       if (filters.includes("open")) {
         const siteClosed = closures.some((item) => item.id === stop.id && item.what === "Whole site" && freshClosure(item));
         if (siteClosed) return false;
         if (isOpenNow(stop.hours) === false) return false;
       }
-      const placeFilters = filters.filter((id) => !["all", "saved", "clean", "safety", "open"].includes(id));
+      if (filters.includes("familyeats") && !stop.amenities.includes("familyeats")) return false;
+      const placeFilters = filters.filter((id) => !["all", "saved", "clean", "safety", "open", "familyeats"].includes(id));
       if (placeFilters.length) {
         const blob = `${stop.name} ${(stop.tags || []).join(" ")} ${stop.tip || ""} ${stop.highway}`.toLowerCase();
         const hit = placeFilters.some((chosen) => {
@@ -442,15 +478,16 @@ export function RestRouteApp() {
       return `${stop.name} ${stop.location} ${stop.highway} ${stop.corridor} ${(stop.tags || []).join(" ")} ${stop.tip || ""}`.toLowerCase().includes(needle);
     };
     const matched = pool.filter(keep);
-    const ranked = checklist.length ? matched.filter((stop) => checklist.every((need) => stop.amenities.includes(need))) : [];
+    const ranked = checklist.length ? matched.filter((stop) => checklist.every((need) => meetsNeed(stop, need))) : [];
     const shown = ranked.length ? ranked : matched;
-    if (here) {
+    const origin = lookAt ?? here;
+    if (origin && route.length < 2) {
       return [...shown].sort(
-        (a, b) => kmBetween(here.lat, here.lon, a.lat, a.lon) - kmBetween(here.lat, here.lon, b.lat, b.lon),
+        (a, b) => kmBetween(origin.lat, origin.lon, a.lat, a.lon) - kmBetween(origin.lat, origin.lon, b.lat, b.lon),
       );
     }
     return shown.sort((a, b) => relevance(b, corridor, filters, needle) - relevance(a, corridor, filters, needle) || b.rating - a.rating);
-  }, [stops, query, region, corridor, minRating, filters, favorites, hideAds, evNetwork, checklist, route, closures, tripPlan, activeIdea, filterHits, here]);
+  }, [stops, query, region, corridor, minRating, filters, favorites, hideAds, evNetwork, checklist, route, closures, tripPlan, activeIdea, filterHits, here, lookAt, diets]);
 
   const showRail = filters.length > 0 ||
     corridor !== "All highways" ||
@@ -594,6 +631,7 @@ export function RestRouteApp() {
       return;
     }
     setLocateState("pending");
+    setLookAt(null);
     navigator.geolocation.getCurrentPosition(
       (position) => {
         setHere({ lat: position.coords.latitude, lon: position.coords.longitude });
@@ -609,13 +647,16 @@ export function RestRouteApp() {
     );
   }
 
-  async function suggestTrip() {
+  async function suggestTrip(override?: { start?: string; dest?: string }) {
+    const start = override?.start ?? startText;
+    const dest = override?.dest ?? destText;
     setPlanning(true);
     const needs = placeNeeds(filters, checklist);
     try {
       const next = await planTrip({
-        data: { startText, destText, startPoint: here, diets, needs },
+        data: { startText: start, destText: dest, startPoint: here, diets, needs },
       });
+      setLookAt(null);
       setTripPlan(next);
       setActiveIdea(null);
       const line = next.path?.length ? next.path : next.line;
@@ -645,6 +686,93 @@ export function RestRouteApp() {
     }
   }
 
+  async function runSearch(event: FormEvent) {
+    event.preventDefault();
+    const text = query.trim();
+    if (!text) {
+      setSheet("stops");
+      return;
+    }
+    const parts = text.split(/\s+to\s+/i);
+    if (parts.length === 2 && parts[0].trim() && parts[1].trim()) {
+      const start = parts[0].trim();
+      const dest = parts[1].trim();
+      setStartText(start);
+      setDestText(dest);
+      setLookAt(null);
+      setSearchOpen(false);
+      setShowFilters(false);
+      setShowMore(false);
+      setSheet("peek");
+      await suggestTrip({ start, dest });
+      return;
+    }
+    const needle = text.toLowerCase();
+    const named = stops.find((stop) => stop.name.toLowerCase() === needle);
+    if (named) {
+      setSelectedId(named.id);
+      setLookAt({ lat: named.lat, lon: named.lon, label: named.name, token: Date.now() });
+      setSearchOpen(false);
+      setShowFilters(false);
+      setSheet("peek");
+      setNote(`Showing ${named.name}.`);
+      return;
+    }
+    setSearching(true);
+    try {
+      const place = await findPlace({ data: { query: text } });
+      if (!place) {
+        const partial = stops.find((stop) => stop.name.toLowerCase().includes(needle));
+        if (partial) {
+          setSelectedId(partial.id);
+          setLookAt({ lat: partial.lat, lon: partial.lon, label: partial.name, token: Date.now() });
+          setSearchOpen(false);
+          setSheet("peek");
+          setNote(`Showing ${partial.name}.`);
+          return;
+        }
+        setNote("No place matched that search. Try a city, a stop name, or Calgary to Banff.");
+        return;
+      }
+      setLookAt({ lat: place.lat, lon: place.lon, label: place.label, token: Date.now() });
+      setQuery(place.label);
+      setSearchOpen(false);
+      setShowFilters(false);
+      setShowMore(false);
+      setSheet("peek");
+      setNote(`Showing stops near ${place.label}.`);
+      const around = { south: place.lat - 0.45, west: place.lon - 0.55, north: place.lat + 0.45, east: place.lon + 0.55 };
+      const result = await getLivePlaces({ data: around });
+      if (result.stops.length) setLive(result.stops);
+    } catch {
+      setNote("The place search did not answer. Try a city name.");
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  async function submitOwnerLogin(event: FormEvent) {
+    event.preventDefault();
+    setOwnerBusy(true);
+    setOwnerError("");
+    try {
+      const result = await signInOwner({ data: { username: ownerName, password: ownerPassword, stay: true } });
+      if (!result.ok) {
+        setOwnerError("That username or password is not right.");
+        return;
+      }
+      localStorage.setItem(OWNER_SESSION_KEY, result.token);
+      setOwner(true);
+      setOwnerPassword("");
+      setShowOwnerLogin(false);
+      setView("revenue");
+    } catch {
+      setOwnerError("Sign-in did not answer. Try again.");
+    } finally {
+      setOwnerBusy(false);
+    }
+  }
+
   const featured = visible.find((stop) => stop.id === selectedId) ?? visible[0] ?? null;
   const timedVisit = (stop: Stop) => {
     const visit = ratings.find((item) => item.id === stop.id);
@@ -655,53 +783,19 @@ export function RestRouteApp() {
   return (
     <div className="flex min-h-dvh min-w-0 flex-col overflow-x-hidden bg-paper text-ink lg:h-dvh">
       <header className="flex shrink-0 flex-wrap items-center gap-2 bg-navy px-3 py-2 text-card sm:gap-3 sm:px-5">
-        <div className="flex items-center gap-2 font-extrabold tracking-tight">
+        <button type="button" onClick={() => setView("explore")} className="flex items-center gap-2 font-extrabold tracking-tight" aria-label="RestRoute home">
           <Logo />
-        </div>
-        <nav className="flex w-full basis-full items-center gap-1 text-sm sm:w-auto sm:basis-auto">
-          {(
-            [
-              ["explore", "Explore"],
-              ["business", "For Business"],
-              ...(owner ? [["revenue", "Analytics"] as const] : []),
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                setView(id);
-                if (id === "business") setShowAd(true);
-              }}
-              className={`rounded-lg px-3 py-1.5 font-semibold ${view === id ? "bg-teal text-navy" : "text-card/80"}`}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
-        <div className="ml-auto hidden gap-2 sm:flex">
-          <button
-            type="button"
-            onClick={() => setAccountNote(true)}
-            className="rounded-lg border border-card/30 px-3 py-1.5 text-sm font-semibold"
-          >
-            Log in
-          </button>
-          <button
-            type="button"
-            onClick={() => setAccountNote(true)}
-            className="rounded-lg border border-card/30 px-3 py-1.5 text-sm font-semibold"
-          >
-            Sign up
-          </button>
-        </div>
+        </button>
       </header>
 
       {view === "revenue" && owner ? (
         <Dashboard
           claims={claims}
+          ratings={ratings.length}
+          saved={favorites.length}
+          places={visible.length}
           onLock={() => {
-            localStorage.removeItem(OWNER_KEY);
+            localStorage.removeItem(OWNER_SESSION_KEY);
             setOwner(false);
             setView("explore");
           }}
@@ -719,88 +813,31 @@ export function RestRouteApp() {
             onBounds={(bounds) => boundsHandler.current(bounds)}
             you={here}
             route={route}
+            focus={lookAt}
           />
           </Suspense>
           <div className="pointer-events-none absolute inset-x-0 top-0 z-[500] flex flex-col gap-2 p-3 lg:pl-[25rem]">
             {searchOpen ? (
-            <div className="pointer-events-auto w-full max-w-xl rounded-3xl bg-card p-2 shadow-lg">
-              <div className="grid grid-cols-2 gap-1 rounded-full bg-paper p-1">
-                <button
-                  type="button"
-                  onClick={() => setFinder("stop")}
-                  className={`h-9 rounded-full text-sm font-semibold ${finder === "stop" ? "bg-navy text-card" : "text-muted"}`}
-                >
-                  Find a stop
+            <form onSubmit={runSearch} className="pointer-events-auto w-full max-w-xl rounded-3xl bg-card p-2 shadow-lg">
+              <div className="flex items-center gap-2">
+                <label className="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-paper px-3">
+                  <Search className="size-4 shrink-0 text-teal-deep" />
+                  <input
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder="City, stop, or Calgary to Banff"
+                    className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted"
+                  />
+                </label>
+                <button type="submit" disabled={searching || planning} className="h-11 shrink-0 rounded-full bg-teal px-4 text-sm font-semibold text-navy disabled:opacity-60">
+                  {searching || planning ? "Finding…" : "Search"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setFinder("route")}
-                  className={`h-9 rounded-full text-sm font-semibold ${finder === "route" ? "bg-navy text-card" : "text-muted"}`}
-                >
-                  Plan a route
+                <button type="button" onClick={useMyLocation} className="inline-flex h-11 shrink-0 items-center gap-1 rounded-full bg-navy px-3 text-sm font-semibold text-card">
+                  <MapPin className="size-4" /> Near me
                 </button>
               </div>
-              {finder === "stop" ? (
-                <form
-                  className="mt-2 flex items-center gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    setSearchOpen(false);
-                    setShowFilters(false);
-                    setSheet("peek");
-                  }}
-                >
-                  <label className="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-paper px-3">
-                    <Search className="size-4 shrink-0 text-teal-deep" />
-                    <input
-                      value={query}
-                      onChange={(event) => setQuery(event.target.value)}
-                      placeholder="Search a stop or city"
-                      className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted"
-                    />
-                  </label>
-                  <button type="submit" className="h-11 shrink-0 rounded-full bg-teal px-4 text-sm font-semibold text-navy">
-                    Search
-                  </button>
-                </form>
-              ) : (
-                <form
-                  className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    setSearchOpen(false);
-                    setShowFilters(false);
-                    setSheet("peek");
-                    void suggestTrip();
-                  }}
-                >
-                  <label className="flex items-center gap-2 rounded-full bg-paper px-3">
-                    <MapPin className="size-4 shrink-0 text-teal-deep" />
-                    <input
-                      value={startText}
-                      onChange={(event) => setStartText(event.target.value)}
-                      placeholder="From"
-                      aria-label="Starting point"
-                      className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted"
-                    />
-                  </label>
-                  <label className="flex items-center gap-2 rounded-full bg-paper px-3">
-                    <Route className="size-4 shrink-0 text-teal-deep" />
-                    <input
-                      value={destText}
-                      onChange={(event) => setDestText(event.target.value)}
-                      placeholder="To"
-                      aria-label="Destination"
-                      className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted"
-                    />
-                  </label>
-                  <button type="submit" disabled={planning} className="h-11 rounded-full bg-teal px-4 text-sm font-semibold text-navy disabled:opacity-60">
-                    {planning ? "Finding…" : "Show stops"}
-                  </button>
-                </form>
-              )}
-              <div className="px-2 pb-1 pt-2 text-xs text-muted">
-                {finder === "stop" ? "Look up one place, then filter what you need." : "Type a start and a destination. A city name is enough."}
+              <p className="px-2 pb-1 pt-2 text-xs text-muted">
+                A city, a stop name, or a drive such as Calgary to Banff.
                 {route.length > 1 ? (
                   <button
                     type="button"
@@ -814,15 +851,15 @@ export function RestRouteApp() {
                     Clear route
                   </button>
                 ) : null}
-              </div>
-            </div>
+              </p>
+            </form>
             ) : (
               <div className="pointer-events-auto flex w-full max-w-xl items-center gap-2 rounded-full bg-card py-1.5 pl-4 pr-1.5 shadow-lg">
                 <button type="button" onClick={() => setSearchOpen(true)} className="min-w-0 flex-1 text-left">
                   <span className="block truncate text-sm font-semibold text-navy">
                     {route.length > 1
                       ? `${startText.trim() || "Your location"} to ${destText.trim() || "destination"}`
-                      : query.trim() || "Stops near you"}
+                      : lookAt?.label || query.trim() || "Stops near you"}
                   </span>
                   <span className="block text-xs text-muted">Change search</span>
                 </button>
@@ -835,32 +872,39 @@ export function RestRouteApp() {
                 </button>
               </div>
             )}
-            <div className="pointer-events-auto flex items-center gap-2">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 aria-pressed={showWeather}
-                aria-label={showWeather ? "Hide weather" : "Show weather"}
                 onClick={toggleWeather}
-                className={`grid size-11 shrink-0 place-items-center rounded-full shadow-lg ${showWeather ? "bg-teal text-navy" : "bg-card text-navy"}`}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-semibold shadow ${showWeather ? "bg-teal text-navy" : "bg-card text-navy"}`}
               >
-                <CloudSun className="size-5" />
-              </button>
-              <button type="button" aria-label="Use my location" onClick={useMyLocation} className="grid size-11 shrink-0 place-items-center rounded-full bg-card text-navy shadow-lg">
-                <MapPin className="size-5" />
+                <CloudSun className="size-4" /> Weather
               </button>
               <button
                 type="button"
                 aria-pressed={showFilters}
-                aria-label="Filters"
                 onClick={() => setShowFilters((value) => !value)}
-                className={`grid size-11 shrink-0 place-items-center rounded-full shadow-lg ${showFilters || filters.length ? "bg-teal text-navy" : "bg-card text-navy"}`}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-semibold shadow ${showFilters || filters.length ? "bg-teal text-navy" : "bg-card text-navy"}`}
               >
-                <SlidersHorizontal className="size-5" />
+                <SlidersHorizontal className="size-4" /> Filters
+              </button>
+              <button
+                type="button"
+                aria-pressed={showMore}
+                onClick={() => {
+                  setShowMore((value) => !value);
+                  setSheet("stops");
+                }}
+                className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-semibold shadow ${showMore ? "bg-teal text-navy" : "bg-card text-navy"}`}
+              >
+                More filters
               </button>
             </div>
             {searchOpen || showFilters ? (
+            <>
             <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1">
-              {FILTERS.filter((item) => ["fuel", "food", "ev", "picnic", "clean", "open", "dump", "dogpark"].includes(item.id)).map((item) => (
+              {FILTERS.filter((item) => QUICK_FILTERS.includes(item.id)).map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -875,6 +919,30 @@ export function RestRouteApp() {
                 </button>
               ))}
             </div>
+            {filters.includes("food") ? (
+              <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1">
+                {FOOD_DIETS.map((diet) => (
+                  <button
+                    key={diet.id}
+                    type="button"
+                    onClick={() => setDiets((current) => (current.includes(diet.id) ? current.filter((item) => item !== diet.id) : [...current, diet.id]))}
+                    className={`shrink-0 rounded-full px-3 py-1.5 text-sm shadow ${diets.includes(diet.id) ? "bg-teal font-semibold text-navy" : "bg-card"}`}
+                  >
+                    {diet.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFilters((current) => (current.includes("familyeats") ? current.filter((item) => item !== "familyeats") : [...current, "familyeats"]))
+                  }
+                  className={`shrink-0 rounded-full px-3 py-1.5 text-sm shadow ${filters.includes("familyeats") ? "bg-teal font-semibold text-navy" : "bg-card"}`}
+                >
+                  Family friendly
+                </button>
+              </div>
+            ) : null}
+            </>
             ) : null}
             {showWeather ? (
               <p className="pointer-events-auto max-w-md rounded-2xl bg-card/95 px-3 py-2 text-xs text-ink shadow">
@@ -901,10 +969,11 @@ export function RestRouteApp() {
             <button
               type="button"
               onClick={() => setSheet((current) => (current === "peek" ? "stops" : "peek"))}
-              className="flex items-center justify-center py-2 lg:hidden"
+              className="flex items-center justify-center gap-2 py-2 text-sm font-semibold text-navy lg:hidden"
               aria-label={sheet === "peek" ? "Show the stop list" : "Show the map"}
             >
               <span className="h-1.5 w-10 rounded-full bg-line" />
+              {searchOpen && sheet === "peek" ? "See stops" : null}
             </button>
             <div className="flex items-center justify-between gap-2 px-4 pb-2">
               <div className="min-w-0">
@@ -912,9 +981,6 @@ export function RestRouteApp() {
                 <p className="text-xs text-muted">{filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} places`}</p>
               </div>
               <div className="flex shrink-0 gap-1">
-                <button type="button" onClick={() => setSheet("plan")} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${sheet === "plan" ? "bg-navy text-card" : "bg-paper"}`}>
-                  Plan
-                </button>
                 <button
                   type="button"
                   onClick={() => setSheet((current) => (current === "stops" ? "peek" : "stops"))}
@@ -925,7 +991,8 @@ export function RestRouteApp() {
               </div>
             </div>
             {sheet === "peek" && featured ? (
-              <button type="button" onClick={() => setSheet("stops")} className="mx-3 mb-3 flex items-center gap-3 text-left lg:hidden">
+              <div className="mx-3 mb-3 flex items-center gap-2 lg:hidden">
+              <button type="button" onClick={() => setSheet("stops")} className="flex min-w-0 flex-1 items-center gap-3 text-left">
                 <img src={placePhoto(featured, ownPhotos[featured.id])} alt="" className="size-14 shrink-0 rounded-xl object-cover" />
                 <span className="min-w-0">
                   <span className="block truncate font-bold">{featured.name}</span>
@@ -936,31 +1003,31 @@ export function RestRouteApp() {
                 </span>
                 <ChevronRight className="size-4 shrink-0 text-muted" />
               </button>
+              <a href={directionsUrl(featured)} target="_blank" rel="noreferrer" className="shrink-0 rounded-full bg-teal px-3 py-2 text-xs font-semibold text-navy">
+                Directions
+              </a>
+              </div>
             ) : null}
             <div className={`min-h-0 flex-1 overflow-y-auto px-3 pb-4 ${sheet === "peek" ? "hidden lg:block" : ""}`}>
-              {sheet === "plan" ? (
-                <TripPlanner
-                  startText={startText}
-                  destText={destText}
-                  diets={diets}
-                  planning={planning}
-                  plan={tripPlan}
-                  weather={showWeather ? areaWeather : null}
-                  showConditions={showWeather}
-                  activeIdea={activeIdea}
-                  onStart={setStartText}
-                  onDest={setDestText}
-                  onToggleDiet={(id) => setDiets((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]))}
-                  onLocate={useMyLocation}
-                  onPlan={() => void suggestTrip()}
-                  onPick={(id) => {
-                    setActiveIdea(id);
-                    const idea = tripPlan?.ideas.find((item) => item.id === id);
-                    if (idea?.stops[0]) setSelectedId(idea.stops[0].id);
-                  }}
-                />
+              {route.length > 1 && tripPlan?.ideas.length ? (
+                <div className="mb-3 grid gap-2">
+                  {tripPlan.ideas.map((idea) => (
+                    <button
+                      key={idea.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveIdea(idea.id);
+                        if (idea.stops[0]) setSelectedId(idea.stops[0].id);
+                      }}
+                      className={`rounded-xl p-3 text-left ${activeIdea === idea.id ? "bg-teal text-navy" : "bg-paper"}`}
+                    >
+                      <p className="text-sm font-bold">{idea.title}</p>
+                      <p className="mt-1 text-xs">{idea.why}</p>
+                    </button>
+                  ))}
+                </div>
               ) : null}
-              {showFilters ? (
+              {showMore ? (
                 <div className="mb-3 rounded-2xl bg-paper p-3">
                   <div className="grid grid-cols-2 gap-2">
                     <select value={region} onChange={(event) => setRegion(event.target.value as "Canada + USA" | Region)} className="h-10 rounded-xl border border-line bg-card px-2 text-sm">
@@ -975,8 +1042,9 @@ export function RestRouteApp() {
                     </select>
                     <select value={String(minRating)} onChange={(event) => setMinRating(Number(event.target.value))} className="h-10 rounded-xl border border-line bg-card px-2 text-sm">
                       <option value="0">Any rest</option>
-                      <option value="3">A short rest or better</option>
-                      <option value="4">Worth the rest or better</option>
+                      <option value="3">3 · A short rest or better</option>
+                      <option value="4">4 · Worth the rest or better</option>
+                      <option value="5">5 · Returning to rest</option>
                     </select>
                     <select value={evNetwork} onChange={(event) => setEvNetwork(event.target.value)} className="h-10 rounded-xl border border-line bg-card px-2 text-sm" aria-label="EV network">
                       {EV_NETWORKS.map((item) => (
@@ -985,7 +1053,7 @@ export function RestRouteApp() {
                     </select>
                   </div>
                   <div className="mt-2 flex flex-wrap gap-2">
-                    {FILTERS.map((item) => (
+                    {FILTERS.filter((item) => item.id === "all" || !QUICK_FILTERS.includes(item.id)).map((item) => (
                       <button
                         key={item.id}
                         type="button"
@@ -1081,10 +1149,10 @@ export function RestRouteApp() {
                           <img src={placePhoto(stop, ownPhotos[stop.id])} alt="" className="h-20 w-24 shrink-0 rounded-xl object-cover" />
                           <span className="min-w-0 flex-1">
                             <span className="block truncate font-bold">{stop.name}</span>
-                            <span className="mt-0.5 block truncate text-xs text-muted">{here ? `${formatAway(here, stop)} · ` : ""}{stopKind(stop)}</span>
+                            <span className="mt-0.5 block truncate text-xs text-muted">{here ? `${formatAway(here, stop)} · ` : ""}{stopKind(stop)}{stop.diets?.length ? ` · ${stop.diets.join(", ")}` : ""}</span>
                             <span className="mt-1 flex items-center gap-1 text-xs text-muted">
                               <Star className="size-3.5 fill-gold text-gold" />
-                              {visit ? restPhrase(visit.stars) : stop.reviews > 0 ? restPhrase(stop.rating) : "No rating yet"}
+                              {visit ? scoreLine(visit.stars) : stop.reviews > 0 ? scoreLine(stop.rating) : "No rating yet"}
                             </span>
                             {timed ? (
                               <span className={`mt-1 block text-xs ${timed.fresh ? "text-teal-deep" : "text-warn"}`}>
@@ -1101,7 +1169,7 @@ export function RestRouteApp() {
                               const clock = reviewClock(item.at);
                               return (
                                 <li key={item.at}>
-                                  {restPhrase(item.stars)} · {clock?.clock} · {clock?.ago}. {clock?.expect}
+                                  {scoreLine(item.stars)} · {clock?.clock} · {clock?.ago}. {clock?.expect}
                                 </li>
                               );
                             })}
@@ -1114,6 +1182,12 @@ export function RestRouteApp() {
                           <button type="button" onClick={() => setRatingStop(stop)} className="rounded-full bg-paper px-2 py-1 text-xs font-semibold text-teal-deep">
                             Rate
                           </button>
+                          <a href={directionsUrl(stop)} target="_blank" rel="noreferrer" className="rounded-full bg-teal px-2 py-1 text-xs font-semibold text-navy">
+                            Directions
+                          </a>
+                          <button type="button" onClick={() => setReportStop(stop)} className="rounded-full bg-paper px-2 py-1 text-xs font-semibold text-muted">
+                            Report closed
+                          </button>
                         </div>
                       </article>
                     );
@@ -1125,6 +1199,12 @@ export function RestRouteApp() {
                 {" · "}
                 <a href="/terms" className="underline">Terms</a>
                 {" · "}
+                <button type="button" className="underline" onClick={() => setShowAd(true)}>For business</button>
+                {" · "}
+                <button type="button" className="underline" onClick={() => (owner ? setView("revenue") : setShowOwnerLogin(true))}>
+                  {owner ? "Analytics" : "Owner"}
+                </button>
+                {" · "}
                 Places © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors. Map tiles © Esri.
               </p>
             </div>
@@ -1135,7 +1215,7 @@ export function RestRouteApp() {
       {ratingStop ? <RateDialog stop={ratingStop} onClose={() => setRatingStop(null)} onSave={saveRating} /> : null}
       {reportStop ? (
         <Panel title={`Report ${reportStop.name}`} onClose={() => setReportStop(null)} action="Cancel">
-          <p className="mt-2 text-sm text-muted">This stays on your phone for 18 hours. It is not sent to other travelers.</p>
+          <p className="mt-2 text-sm text-muted">Only you will see this. It stays on this phone for 18 hours and is not shared with other travelers.</p>
           <div className="mt-3 grid gap-2">
             {["Washroom", "Water", "Fuel", "EV charging", "Whole site"].map((what) => (
               <button key={what} type="button" onClick={() => saveClosure(what)} className="rounded-xl border border-line px-3 py-2 text-left text-sm font-semibold">
@@ -1170,6 +1250,41 @@ export function RestRouteApp() {
             setNote(`${name} was added as a stop on this drive, not as a rest area.`);
           }}
         />
+      ) : null}
+      {showOwnerLogin ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy/50 p-4">
+          <form onSubmit={submitOwnerLogin} className="w-full max-w-md rounded-3xl bg-card p-5">
+            <h2 className="text-xl font-extrabold">Analytics sign-in</h2>
+            <p className="mt-2 text-sm text-muted">This desk is only for you. Travelers do not need an account to use the map.</p>
+            <label className="mt-4 block text-sm font-semibold">
+              Username
+              <input
+                autoFocus
+                autoComplete="username"
+                value={ownerName}
+                onChange={(event) => setOwnerName(event.target.value)}
+                className="mt-1 h-11 w-full rounded-xl border border-line px-3 font-normal"
+              />
+            </label>
+            <label className="mt-3 block text-sm font-semibold">
+              Password
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={ownerPassword}
+                onChange={(event) => setOwnerPassword(event.target.value)}
+                className="mt-1 h-11 w-full rounded-xl border border-line px-3 font-normal"
+              />
+            </label>
+            {ownerError ? <p className="mt-3 text-sm text-warn">{ownerError}</p> : null}
+            <button type="submit" disabled={ownerBusy} className="mt-4 w-full rounded-xl bg-green py-2.5 text-sm font-semibold text-card disabled:opacity-60">
+              {ownerBusy ? "Checking…" : "View analytics"}
+            </button>
+            <button type="button" onClick={() => setShowOwnerLogin(false)} className="mt-2 w-full rounded-xl py-2 text-sm font-semibold text-muted">
+              Cancel
+            </button>
+          </form>
+        </div>
       ) : null}
       {accountNote ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy/50 p-4">

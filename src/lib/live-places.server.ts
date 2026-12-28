@@ -32,16 +32,53 @@ function photoFromTags(tags: Record<string, string>) {
   return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file)}?width=800`;
 }
 
+function yes(tags: Record<string, string>, key: string) {
+  const value = (tags[key] || "").toLowerCase();
+  return value === "yes" || value === "only";
+}
+
+function placeIsGone(tags: Record<string, string>) {
+  const flagged = (value?: string) => (value || "").toLowerCase() === "yes";
+  if (flagged(tags.disused) || flagged(tags.abandoned) || flagged(tags.demolished) || flagged(tags.ruins)) return true;
+  if (tags["disused:amenity"] || tags["abandoned:amenity"] || tags["was:amenity"] || tags["demolished:amenity"]) return true;
+  const hours = (tags.opening_hours || "").trim().toLowerCase();
+  if (hours === "closed" || hours === "off") return true;
+  const end = tags.end_date || "";
+  const today = new Date().toISOString().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(end) && end < today) return true;
+  if (/^\d{4}$/.test(end) && Number(end) < new Date().getFullYear()) return true;
+  return false;
+}
+
+const DIET_KEYS: Record<string, string[]> = {
+  "gluten-free": ["diet:gluten_free"],
+  "dairy-free": ["diet:dairy_free", "diet:lactose_free"],
+  vegetarian: ["diet:vegetarian"],
+  vegan: ["diet:vegan"],
+  "nut-free": ["diet:nut_free", "diet:peanut_free"],
+  halal: ["diet:halal"],
+};
+
+function dietsFrom(tags: Record<string, string>) {
+  return Object.entries(DIET_KEYS)
+    .filter(([, keys]) => keys.some((key) => yes(tags, key)))
+    .map(([id]) => id);
+}
+
 function amenitiesFromTags(tags: Record<string, string>): Amenity[] {
   const list: Amenity[] = ["open"];
-  if (tags.wheelchair === "yes") list.push("accessible");
+  if (yes(tags, "toilets") || tags.amenity === "toilets" || tags.highway === "rest_area" || tags.highway === "services") list.push("restroom");
+  const food = tags.amenity === "restaurant" || tags.amenity === "fast_food" || tags.amenity === "cafe" || tags.amenity === "food_court" || tags.food === "yes";
+  if (tags.wheelchair === "yes" || tags["toilets:wheelchair"] === "yes") list.push("accessible");
+  if (yes(tags, "heated") || yes(tags, "heating")) list.push("heated");
   if (tags.fee === "no") list.push("free");
-  if (tags.toilets === "yes" || tags.amenity === "toilets") list.push("clean");
-  if (tags.changing_table === "yes") list.push("changing", "family");
-  if (tags.shower === "yes") list.push("showers");
-  if (tags.internet_access || tags.wifi === "yes") list.push("wifi");
+  if (yes(tags, "changing_table")) list.push("changing", "family");
+  if (food && (yes(tags, "kids_area") || yes(tags, "highchair") || yes(tags, "changing_table") || yes(tags, "playground"))) list.push("familyeats");
+  if (yes(tags, "shower")) list.push("showers");
+  const net = (tags.internet_access || "").toLowerCase();
+  if (yes(tags, "wifi") || net === "yes" || net === "wlan" || net === "wifi") list.push("wifi");
   if (tags.amenity === "fuel" || tags.fuel) list.push("fuel");
-  if (tags.amenity === "restaurant" || tags.amenity === "fast_food" || tags.amenity === "cafe" || tags.food === "yes") list.push("food");
+  if (food) list.push("food");
   if (tags.amenity === "charging_station" || tags.charging_station) list.push("ev");
   if (tags.hgv === "yes" || tags.hgv === "designated" || tags.truck === "yes") list.push("truck");
   if (tags.motorhome === "yes" || tags.caravan === "yes" || tags.tourism === "camp_site" || tags.tourism === "caravan_site") list.push("rv");
@@ -49,10 +86,10 @@ function amenitiesFromTags(tags: Record<string, string>): Amenity[] {
   if (tags.leisure === "dog_park") list.push("dogpark");
   if (tags.natural === "beach" || tags.leisure === "beach") list.push("beach");
   if (tags.leisure === "playground") list.push("playground");
-  if (tags.tourism === "viewpoint" || tags.tourism === "picnic_site" || tags.leisure === "picnic_site") list.push("scenic");
+  if (tags.tourism === "viewpoint") list.push("scenic");
   if (tags.leisure === "park") list.push("park");
-  if (tags.picnic_table === "yes" || tags.leisure === "picnic_table" || tags.leisure === "picnic_site" || tags.tourism === "picnic_site") list.push("picnic");
-  if (tags.sanitary_dump_station === "yes") list.push("dump");
+  if (yes(tags, "picnic_table") || tags.leisure === "picnic_table" || tags.leisure === "picnic_site" || tags.tourism === "picnic_site") list.push("picnic");
+  if (yes(tags, "sanitary_dump_station")) list.push("dump");
   return [...new Set(list)];
 }
 
@@ -122,7 +159,7 @@ out center 100;`;
       const lat = element.lat ?? element.center?.lat;
       const lon = element.lon ?? element.center?.lon;
       const tags = element.tags || {};
-      if (lat == null || lon == null) return null;
+      if (lat == null || lon == null || placeIsGone(tags)) return null;
       const kind =
         tags.leisure === "dog_park"
           ? "Dog park"
@@ -156,6 +193,7 @@ out center 100;`;
         image: photoFromTags(tags),
         source: "osm",
         hours: tags.opening_hours,
+        diets: dietsFrom(tags),
         evNetwork: tags.amenity === "charging_station" ? tags.network || "Public charger" : undefined,
         tip: kind,
         tags: [kind, "Live"],
@@ -483,15 +521,30 @@ const KIND_FILTER: Record<string, string[]> = {
   rv: ['["tourism"="camp_site"]', '["tourism"="caravan_site"]'],
   changing: ['["changing_table"="yes"]'],
   family: ['["changing_table"="yes"]'],
-  accessible: ['["wheelchair"="yes"]'],
+  familyeats: [
+    '["amenity"~"^(restaurant|fast_food|cafe)$"]["kids_area"="yes"]',
+    '["amenity"~"^(restaurant|fast_food|cafe)$"]["highchair"="yes"]',
+    '["amenity"~"^(restaurant|fast_food|cafe)$"]["changing_table"="yes"]',
+  ],
+  heated: ['["heated"="yes"]', '["heating"="yes"]'],
+  accessible: ['["wheelchair"="yes"]', '["toilets:wheelchair"="yes"]'],
   free: ['["fee"="no"]'],
   clean: ['["highway"="rest_area"]', '["highway"="services"]'],
   safety: ['["highway"="rest_area"]', '["highway"="services"]'],
   open: ['["highway"="rest_area"]', '["highway"="services"]'],
+  restroom: ['["amenity"="toilets"]', '["toilets"="yes"]', '["highway"="rest_area"]', '["highway"="services"]'],
+  "gluten-free": ['["amenity"~"^(restaurant|fast_food|cafe)$"]["diet:gluten_free"~"yes|only"]'],
+  "dairy-free": ['["amenity"~"^(restaurant|fast_food|cafe)$"]["diet:dairy_free"~"yes|only"]', '["amenity"~"^(restaurant|fast_food|cafe)$"]["diet:lactose_free"~"yes|only"]'],
+  vegetarian: ['["amenity"~"^(restaurant|fast_food|cafe)$"]["diet:vegetarian"~"yes|only"]'],
+  vegan: ['["amenity"~"^(restaurant|fast_food|cafe)$"]["diet:vegan"~"yes|only"]'],
+  "nut-free": ['["amenity"~"^(restaurant|fast_food|cafe)$"]["diet:nut_free"~"yes|only"]', '["amenity"~"^(restaurant|fast_food|cafe)$"]["diet:peanut_free"~"yes|only"]'],
+  halal: ['["amenity"~"^(restaurant|fast_food|cafe)$"]["diet:halal"~"yes|only"]'],
 };
 
 function hasKind(stop: Stop, kind: string) {
   if (kind === "rest" || kind === "clean" || kind === "safety" || kind === "open") return stop.tags.includes("Rest area");
+  if (kind === "restroom") return stop.amenities.includes("restroom") || stop.tags.includes("Rest area");
+  if (stop.diets?.includes(kind)) return true;
   return stop.amenities.includes(kind as Amenity);
 }
 
@@ -502,8 +555,9 @@ function elementToStop(
   const lat = element.lat ?? element.center?.lat;
   const lon = element.lon ?? element.center?.lon;
   const tags = element.tags || {};
-  if (lat == null || lon == null) return null;
+  if (lat == null || lon == null || placeIsGone(tags)) return null;
   const amenities = amenitiesFromTags(tags);
+  const diets = dietsFrom(tags);
   const rest = tags.highway === "rest_area" || tags.highway === "services";
   const labels: Record<string, string> = {
     rest: "Rest area",
@@ -524,8 +578,10 @@ function elementToStop(
     rv: "RV stop",
     changing: "Changing station",
     family: "Family washroom",
+    familyeats: "Family friendly",
+    heated: "Heated",
   };
-  const matched = kinds.find((kind) => (kind === "rest" ? rest : amenities.includes(kind as Amenity)));
+  const matched = kinds.find((kind) => (kind === "rest" ? rest : diets.includes(kind) || amenities.includes(kind as Amenity)));
   const name = tags.name || tags.brand || tags.operator || (matched ? labels[matched] : "") || (rest ? "Rest area" : "Stop");
   return baseStop({
     id: `osm-${element.type}-${element.id}`,
@@ -539,8 +595,9 @@ function elementToStop(
     image: photoFromTags(tags),
     source: "osm",
     hours: tags.opening_hours,
+    diets,
     evNetwork: tags.network || tags.brand,
-    tip: [tags.brand, tags.operator, tags.phone].filter(Boolean).join(" · ") || name,
+    tip: [tags.brand, tags.operator, diets.join(", ")].filter(Boolean).join(" · ") || name,
     tags: ["Live", ...(rest ? ["Rest area"] : []), ...amenities.filter((amenity) => amenity !== "open")],
   });
 }
@@ -617,7 +674,7 @@ async function overpassNear(center: { lat: number; lon: number }, kinds: string[
     .sort((a, b) => kmBetween(center.lat, center.lon, a.lat, a.lon) - kmBetween(center.lat, center.lon, b.lat, b.lon));
 }
 
-const CELL_TTL_MS = 8 * 60 * 1000;
+const CELL_TTL_MS = 5 * 60 * 1000;
 const cellCache = new Map<string, { at: number; stops: Stop[] }>();
 
 function cellKey(cell: string, kinds: string[]) {
@@ -726,7 +783,7 @@ export async function searchByKinds(
   country = "ca,us",
   points: { lat: number; lon: number }[] = [],
 ): Promise<Stop[]> {
-  const requested = kinds.filter((kind) => KIND_FILTER[kind] || ESRI_TEXT[kind]).slice(0, 4);
+  const requested = kinds.filter((kind) => KIND_FILTER[kind] || ESRI_TEXT[kind]).slice(0, 6);
   const chosen = requested.length ? requested : points.length > 1 ? ["rest", "fuel", "food"] : [];
   if (!chosen.length) return [];
   if (points.length <= 1) return searchNearest(lat, lon, chosen, country);

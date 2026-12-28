@@ -18,23 +18,25 @@ const NEED_FILTER: Record<string, string> = {
   beach: '["natural"="beach"]',
   changing: '["changing_table"="yes"]',
   family: '["changing_table"="yes"]',
+  familyeats: '["amenity"~"^(restaurant|fast_food|cafe)$"]["kids_area"="yes"]',
+  heated: '["heated"="yes"]',
   showers: '["shower"="yes"]',
   truck: '["hgv"~"yes|designated"]',
   rv: '["tourism"="camp_site"]',
 };
 
-const DIET_TAGS: Record<DietId, string> = {
-  "gluten-free": "diet:gluten_free",
-  vegan: "diet:vegan",
-  vegetarian: "diet:vegetarian",
-  "dairy-free": "diet:dairy_free",
-  halal: "diet:halal",
-  "nut-free": "diet:nut_free",
+const DIET_TAGS: Record<DietId, string[]> = {
+  "gluten-free": ["diet:gluten_free"],
+  vegan: ["diet:vegan"],
+  vegetarian: ["diet:vegetarian"],
+  "dairy-free": ["diet:dairy_free", "diet:lactose_free"],
+  halal: ["diet:halal"],
+  "nut-free": ["diet:nut_free", "diet:peanut_free"],
 };
 
 function dietsFrom(tags: Record<string, string>): string[] {
-  return (Object.entries(DIET_TAGS) as Array<[DietId, string]>)
-    .filter(([, key]) => tags[key] === "yes" || tags[key] === "only")
+  return (Object.entries(DIET_TAGS) as Array<[DietId, string[]]>)
+    .filter(([, keys]) => keys.some((key) => tags[key] === "yes" || tags[key] === "only"))
     .map(([id]) => id);
 }
 
@@ -56,7 +58,7 @@ function toStop(partial: Pick<Stop, "id" | "name" | "lat" | "lon" | "location"> 
   };
 }
 
-async function geocode(query: string): Promise<Place | null> {
+export async function geocodePlace(query: string): Promise<Place | null> {
   if (!query) return null;
   const url = new URL("https://nominatim.openstreetmap.org/search");
   url.searchParams.set("q", query);
@@ -93,7 +95,7 @@ function boxesBetween(start: Place, dest: Place | null): Box[] {
 async function placesAlong(boxes: Box[], diets: DietId[], needs: string[]): Promise<Stop[]> {
   const parts = boxes.flatMap((box) => {
     const area = `(${box.south},${box.west},${box.north},${box.east})`;
-    const dietNodes = diets.map((diet) => `node["amenity"~"cafe|restaurant|fast_food"]["${DIET_TAGS[diet]}"~"yes|only"]${area};`);
+    const dietNodes = diets.flatMap((diet) => DIET_TAGS[diet].map((key) => `node["amenity"~"cafe|restaurant|fast_food"]["${key}"~"yes|only"]${area};`));
     const needNodes = needs.flatMap((need) => {
       const selector = NEED_FILTER[need];
       if (!selector) return [];
@@ -132,6 +134,9 @@ async function placesAlong(boxes: Box[], diets: DietId[], needs: string[]): Prom
           const lon = element.lon ?? element.center?.lon;
           const tags = element.tags || {};
           if (lat == null || lon == null) return null;
+          if (tags.disused === "yes" || tags.abandoned === "yes" || tags["disused:amenity"] || tags["was:amenity"]) return null;
+          const hours = (tags.opening_hours || "").trim().toLowerCase();
+          if (hours === "closed" || hours === "off") return null;
           const dietsFound = dietsFrom(tags);
           const food = tags.amenity === "cafe" || tags.amenity === "restaurant" || tags.amenity === "fast_food";
           const amenities: Amenity[] = ["open"];
@@ -150,6 +155,9 @@ async function placesAlong(boxes: Box[], diets: DietId[], needs: string[]): Prom
           if (tags.hgv === "yes" || tags.hgv === "designated") amenities.push("truck");
           if (tags.toilets === "yes" || tags.highway === "rest_area" || tags.highway === "services") amenities.push("clean");
           if (tags.changing_table === "yes") amenities.push("changing", "family");
+          if (food && (tags.kids_area === "yes" || tags.highchair === "yes" || tags.changing_table === "yes")) amenities.push("familyeats");
+          if (tags.heated === "yes" || tags.heating === "yes") amenities.push("heated");
+          if (tags.wheelchair === "yes" || tags["toilets:wheelchair"] === "yes") amenities.push("accessible");
           return toStop({
             id: `plan-${element.type}-${element.id}`,
             name: tags.name || (food ? "Cafe" : tags.highway === "rest_area" ? "Rest area" : "Stop"),
@@ -465,8 +473,8 @@ function nearLine(stop: Stop, line: { lat: number; lon: number }[]) {
 export async function buildTripPlan(request: TripRequest): Promise<TripPlan> {
   const assumptions: string[] = [];
   const typedStart = request.startText.toLowerCase() === "current location" ? "" : request.startText;
-  const startFromText = await geocode(typedStart);
-  const dest = await geocode(request.destText);
+  const startFromText = await geocodePlace(typedStart);
+  const dest = await geocodePlace(request.destText);
   const start = startFromText ?? (request.startPoint ? { ...request.startPoint, label: "Your location" } : dest);
   if (!start) return emptyPlan("Add a starting point or a destination. A city is enough.");
   if (startFromText) assumptions.push(`Started from “${startFromText.label}”. A full street address was not required.`);

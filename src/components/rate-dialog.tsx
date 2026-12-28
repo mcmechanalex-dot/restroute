@@ -21,7 +21,7 @@ function StarRow({
     <div className="border-b border-line py-4">
       <div className="flex items-center justify-between gap-4">
         <p className="text-sm font-semibold text-ink">{label}</p>
-        <span className="text-sm font-semibold text-teal-deep">{phrase || "Tap a star"}</span>
+        <span className="text-sm font-semibold text-teal-deep">{phrase ? `${value} · ${phrase}` : "Tap a star"}</span>
       </div>
       <div className="mt-2 flex gap-1" role="radiogroup" aria-label={label}>
         {words.map((item) => (

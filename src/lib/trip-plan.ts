@@ -1,14 +1,15 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { Stop } from "@/data/stops";
 
-export const DIET_OPTIONS = [
+export const FOOD_DIETS = [
   { id: "gluten-free", label: "Gluten-free" },
-  { id: "vegan", label: "Vegan" },
-  { id: "vegetarian", label: "Vegetarian" },
   { id: "dairy-free", label: "Dairy-free" },
-  { id: "halal", label: "Halal" },
+  { id: "vegetarian", label: "Vegetarian" },
+  { id: "vegan", label: "Vegan" },
   { id: "nut-free", label: "Nut-free" },
 ] as const;
+
+export const DIET_OPTIONS = [...FOOD_DIETS, { id: "halal", label: "Halal" }] as const;
 
 export type DietId = (typeof DIET_OPTIONS)[number]["id"];
 
@@ -42,6 +43,15 @@ export type TripRequest = {
   diets: DietId[];
   needs: string[];
 };
+
+export const findPlace = createServerFn({ method: "POST" })
+  .validator((input: { query?: string }) => ({
+    query: typeof input?.query === "string" ? input.query.trim().slice(0, 120) : "",
+  }))
+  .handler(async ({ data }) => {
+    const { geocodePlace } = await import("./trip-plan.server.ts");
+    return geocodePlace(data.query);
+  });
 
 export const checkWeather = createServerFn({ method: "POST" })
   .validator((input: { lat?: number; lon?: number; label?: string }) => {
