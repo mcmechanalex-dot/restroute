@@ -170,6 +170,7 @@ export function RestRouteApp() {
   const [areaWeather, setAreaWeather] = useState<TripConditions | null>(null);
   const [showWeather, setShowWeather] = useState(false);
   const [sheet, setSheet] = useState<"peek" | "stops" | "plan">("peek");
+  const [finder, setFinder] = useState<"stop" | "route">("stop");
   const [showFilters, setShowFilters] = useState(false);
   const [ownPhotos, setOwnPhotos] = useState<Record<string, string>>({});
   const [activeIdea, setActiveIdea] = useState<string | null>(null);
@@ -701,16 +702,96 @@ export function RestRouteApp() {
             route={route}
           />
           <div className="pointer-events-none absolute inset-x-0 top-0 z-[500] flex flex-col gap-2 p-3 lg:pl-[25rem]">
-            <div className="pointer-events-auto flex items-center gap-2">
-              <label className="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-card px-3 shadow-lg">
-                <Search className="size-4 shrink-0 text-muted" />
-                <input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search stops"
-                  className="h-11 w-full bg-transparent text-sm outline-none"
-                />
-              </label>
+            <div className="pointer-events-auto w-full max-w-xl rounded-3xl bg-card p-2 shadow-lg">
+              <div className="grid grid-cols-2 gap-1 rounded-full bg-paper p-1">
+                <button
+                  type="button"
+                  onClick={() => setFinder("stop")}
+                  className={`h-9 rounded-full text-sm font-semibold ${finder === "stop" ? "bg-navy text-card" : "text-muted"}`}
+                >
+                  Find a stop
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFinder("route")}
+                  className={`h-9 rounded-full text-sm font-semibold ${finder === "route" ? "bg-navy text-card" : "text-muted"}`}
+                >
+                  Plan a route
+                </button>
+              </div>
+              {finder === "stop" ? (
+                <form
+                  className="mt-2 flex items-center gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    setSheet("stops");
+                  }}
+                >
+                  <label className="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-paper px-3">
+                    <Search className="size-4 shrink-0 text-teal-deep" />
+                    <input
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                      placeholder="Search a stop or city"
+                      className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted"
+                    />
+                  </label>
+                  <button type="submit" className="h-11 shrink-0 rounded-full bg-teal px-4 text-sm font-semibold text-navy">
+                    Search
+                  </button>
+                </form>
+              ) : (
+                <form
+                  className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    setSheet("stops");
+                    void suggestTrip();
+                  }}
+                >
+                  <label className="flex items-center gap-2 rounded-full bg-paper px-3">
+                    <MapPin className="size-4 shrink-0 text-teal-deep" />
+                    <input
+                      value={startText}
+                      onChange={(event) => setStartText(event.target.value)}
+                      placeholder="From"
+                      aria-label="Starting point"
+                      className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted"
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 rounded-full bg-paper px-3">
+                    <Route className="size-4 shrink-0 text-teal-deep" />
+                    <input
+                      value={destText}
+                      onChange={(event) => setDestText(event.target.value)}
+                      placeholder="To"
+                      aria-label="Destination"
+                      className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted"
+                    />
+                  </label>
+                  <button type="submit" disabled={planning} className="h-11 rounded-full bg-teal px-4 text-sm font-semibold text-navy disabled:opacity-60">
+                    {planning ? "Finding…" : "Show stops"}
+                  </button>
+                </form>
+              )}
+              <div className="px-2 pb-1 pt-2 text-xs text-muted">
+                {finder === "stop" ? "Look up one place, then filter what you need." : "Type a start and a destination. A city name is enough."}
+                {route.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoute([]);
+                      setFilterHits([]);
+                      setNote("Route cleared.");
+                    }}
+                    className="ml-2 font-semibold text-teal-deep"
+                  >
+                    Clear route
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
               <button
                 type="button"
                 aria-pressed={showWeather}
