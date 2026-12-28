@@ -20,6 +20,7 @@ import { getLivePlaces, searchFilterPlaces, watchPlaceChanges, type LivePlaces, 
 import { RateDialog } from "@/components/rate-dialog";
 import { AdvertiseDialog } from "@/components/advertise-dialog";
 import { Dashboard } from "@/components/dashboard";
+import { PrivacyCopy, TermsCopy } from "@/components/legal-notices";
 import { TripPlanner } from "@/components/trip-planner";
 import { cellsCovered } from "@/lib/geo-index";
 import { placePhoto } from "@/lib/place-photo";
@@ -646,7 +647,7 @@ export function RestRouteApp() {
             [
               ["explore", "Explore"],
               ["business", "For Business"],
-              ...(owner ? [["revenue", "Revenue"] as const] : []),
+              ...(owner ? [["revenue", "Analytics"] as const] : []),
             ] as const
           ).map(([id, label]) => (
             <button
@@ -865,8 +866,17 @@ export function RestRouteApp() {
             {note ? <p className="pointer-events-auto max-w-md rounded-2xl bg-mint px-3 py-2 text-xs text-teal-deep shadow">{note}</p> : null}
           </div>
 
+          <p className="pointer-events-auto absolute inset-x-0 bottom-0 z-[600] bg-navy/92 px-3 py-1.5 text-center text-[11px] leading-5 text-card/90 lg:left-[25rem]">
+            Places ©{" "}
+            <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
+              OpenStreetMap
+            </a>{" "}
+            contributors · Map tiles © Esri · <a className="underline" href="/privacy">Privacy</a>
+            {" · "}
+            <a className="underline" href="/terms">Terms</a>
+          </p>
           <aside
-            className={`absolute inset-x-0 bottom-0 z-[500] flex flex-col rounded-t-3xl bg-card shadow-[0_-12px_40px_rgb(6_42_51/0.18)] ${
+            className={`absolute inset-x-0 bottom-8 z-[500] flex flex-col rounded-t-3xl bg-card shadow-[0_-12px_40px_rgb(6_42_51/0.18)] ${
               sheet === "peek" ? "h-[9.25rem]" : sheet === "stops" ? "h-[min(62dvh,34rem)]" : "h-[min(78dvh,42rem)]"
             } lg:bottom-4 lg:left-4 lg:right-auto lg:top-4 lg:h-auto lg:max-h-[calc(100%-2rem)] lg:w-[23rem] lg:rounded-3xl`}
           >
@@ -1092,10 +1102,12 @@ export function RestRouteApp() {
                   })}
                 </div>
               )}
-              <p className="mt-3 px-1 text-xs text-muted">
-                <button type="button" className="underline" onClick={() => setShowPrivacy(true)}>Privacy</button>
+              <p className="mt-3 px-1 text-xs leading-relaxed text-muted">
+                <a href="/privacy" className="underline">Privacy</a>
                 {" · "}
-                <button type="button" className="underline" onClick={() => setShowTerms(true)}>Terms</button>
+                <a href="/terms" className="underline">Terms</a>
+                {" · "}
+                Places © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors. Map tiles © Esri.
               </p>
             </div>
           </aside>
@@ -1182,28 +1194,23 @@ export function RestRouteApp() {
         </Panel>
       ) : null}
       {showPrivacy ? (
-        <Panel title="Privacy policy" onClose={() => setShowPrivacy(false)}>
-          <div className="mt-3 space-y-2 text-sm text-muted">
-            <p>RestRoute does not require an account and does not collect names, email, or a location history.</p>
-            <p>Ratings, comments, photos, favorites, the trip checklist, and terms acceptance stay in this browser. A photo is checked on the device before it is kept, and close-ups of people are refused. Clear site data to remove them.</p>
-            <p>Map tiles come from OpenStreetMap. Sponsored cards are matched to your filters on this device. Nothing about your route is sent to an advertiser.</p>
-          </div>
+        <Panel title="Privacy" onClose={() => setShowPrivacy(false)}>
+          <PrivacyCopy />
+          <a href="/privacy" className="mt-3 inline-block text-sm font-semibold text-teal-deep">
+            Open the privacy page
+          </a>
         </Panel>
       ) : null}
       {showTerms ? (
         <Panel
-          title="Terms of use and liability waiver"
+          title="Terms of use"
           onClose={() => {
             localStorage.setItem(TERMS_KEY, "true");
             setShowTerms(false);
           }}
           action="I understand and accept"
         >
-          <div className="mt-3 space-y-2 text-sm text-muted">
-            <p>RestRoute is general information, not a navigation, safety, or emergency service. Conditions change. You decide whether to stop.</p>
-            <p>Information is provided as-is. To the extent the law allows, you assume the risks of travel and of relying on listings, ratings, and sponsored offers.</p>
-            <p>Sponsored listings are paid placements and are labeled. They are not an endorsement.</p>
-          </div>
+          <TermsCopy />
         </Panel>
       ) : null}
     </div>

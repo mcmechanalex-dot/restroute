@@ -47,10 +47,10 @@ export function StopMap({
     (async () => {
       const L = leafletApi(await import("leaflet"));
       if (cancelled || !node || mapRef.current) return;
-      const map = L.map(node, { zoomControl: false }).setView([43.7, -79.4], 8);
+      const map = L.map(node, { zoomControl: false, attributionControl: false }).setView([43.7, -79.4], 8);
       L.control.zoom({ position: "bottomright" }).addTo(map);
       L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
-        attribution: "Tiles &copy; Esri",
+        attribution: 'Places &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Tiles &copy; Esri',
         maxZoom: 18,
       }).addTo(map);
       map.on("moveend", () => {
