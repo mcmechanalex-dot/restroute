@@ -79,12 +79,15 @@ function placeNeeds(filters: FilterId[], checklist: Amenity[]) {
     }),
     ...checklist.filter((id) => id !== "open"),
   ];
-  return [...new Set(kinds)].slice(0, 4);
+  const unique = [...new Set(kinds)];
+  if (unique.includes("restroom")) return ["restroom", ...unique.filter((id) => id !== "restroom")].slice(0, 4);
+  return unique.slice(0, 4);
 }
 
 function searchKinds(filters: FilterId[], checklist: Amenity[], onRoute: boolean, evNetwork: string) {
   const kinds = placeNeeds(filters, checklist);
   if (evNetwork !== "All EV networks" && !kinds.includes("ev")) kinds.push("ev");
+  if (kinds.includes("restroom")) return ["restroom", ...kinds.filter((id) => id !== "restroom")].slice(0, 4);
   if (kinds.length) return kinds.slice(0, 4);
   return ["rest", "fuel", "food"];
 }
@@ -134,7 +137,7 @@ function meetsNeed(stop: Stop, need: Amenity) {
   return stop.amenities.includes(need);
 }
 
-const QUICK_FILTERS = ["fuel", "food", "ev", "picnic", "open", "dogpark"];
+const QUICK_FILTERS = ["restroom", "fuel", "food", "ev", "picnic", "open", "dogpark"];
 
 function nearRoute(stop: Stop, route: { lat: number; lon: number }[]) {
   if (route.length < 2) return true;
@@ -463,8 +466,9 @@ export function RestRouteApp() {
         if (siteClosed) return false;
         if (isOpenNow(stop.hours) === false) return false;
       }
+      if (filters.includes("restroom") && !meetsNeed(stop, "restroom")) return false;
       if (filters.includes("familyeats") && !stop.amenities.includes("familyeats")) return false;
-      const placeFilters = filters.filter((id) => !["all", "saved", "clean", "safety", "open", "familyeats"].includes(id));
+      const placeFilters = filters.filter((id) => !["all", "saved", "clean", "safety", "open", "familyeats", "restroom"].includes(id));
       if (placeFilters.length) {
         const blob = `${stop.name} ${(stop.tags || []).join(" ")} ${stop.tip || ""} ${stop.highway}`.toLowerCase();
         const hit = placeFilters.some((chosen) => {

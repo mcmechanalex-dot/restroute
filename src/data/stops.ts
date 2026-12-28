@@ -61,6 +61,7 @@ export type Stop = {
 
 export const FILTERS: { id: Amenity | "all"; label: string }[] = [
   { id: "all", label: "All" },
+  { id: "restroom", label: "Washroom" },
   { id: "clean", label: "Cleanliness" },
   { id: "safety", label: "Safety" },
   { id: "accessible", label: "Accessibility" },
@@ -100,7 +101,7 @@ export const EV_NETWORKS = [
 export const CHECKLIST_NEEDS: { id: Amenity; label: string }[] = [
   { id: "fuel", label: "Fuel" },
   { id: "food", label: "Food" },
-  { id: "restroom", label: "Restroom" },
+  { id: "restroom", label: "Washroom" },
   { id: "changing", label: "Baby changing" },
   { id: "pet", label: "Dog area" },
   { id: "picnic", label: "Picnic" },
