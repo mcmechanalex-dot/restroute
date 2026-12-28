@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, ClipboardList, CloudSun, Heart, MapPin, Plus, Route, Search, SlidersHorizontal, Star, Volume2 } from "lucide-react";
 import {
   CHECKLIST_NEEDS,
@@ -14,8 +14,8 @@ import {
   type Region,
   type Stop,
 } from "@/data/stops";
-import { StopMap } from "@/components/stop-map";
 import { Logo } from "@/components/logo";
+const StopMap = lazy(() => import("@/components/stop-map").then((mod) => ({ default: mod.StopMap })));
 import { getLivePlaces, searchFilterPlaces, watchPlaceChanges, type LivePlaces, type MapBounds, type PlaceChanges } from "@/lib/live-places";
 import { RateDialog } from "@/components/rate-dialog";
 import { AdvertiseDialog } from "@/components/advertise-dialog";
@@ -248,9 +248,12 @@ export function RestRouteApp() {
         if (!stopped) setLiveInfo(null);
       }
     }
+    let firstMove = true;
     const onBounds = (bounds: MapBounds) => {
       boundsRef.current = bounds;
       window.clearTimeout(timer);
+      const wait = firstMove ? 0 : 500;
+      firstMove = false;
       timer = window.setTimeout(() => {
         setMapBounds((current) => {
           if (!current) return bounds;
@@ -262,25 +265,38 @@ export function RestRouteApp() {
           return shift < 0.25 ? current : bounds;
         });
         pull(bounds);
-      }, 800);
+      }, wait);
     };
     const poll = window.setInterval(() => {
       if (boundsRef.current) pull(boundsRef.current);
     }, 120000);
     boundsHandler.current = onBounds;
     const around = (lat: number, lon: number) => ({ south: lat - 0.45, west: lon - 0.55, north: lat + 0.45, east: lon + 0.55 });
+    let saved: { lat: number; lon: number } | null = null;
+    try {
+      const parsed = JSON.parse(localStorage.getItem("restroute-here") || "null");
+      if (parsed && typeof parsed.lat === "number" && typeof parsed.lon === "number") saved = parsed;
+    } catch {
+      saved = null;
+    }
+    if (saved) {
+      setHere(saved);
+      setLocateState("ready");
+      pull(around(saved.lat, saved.lon));
+    }
     if (!navigator.geolocation) {
-      setLocateState("denied");
+      setLocateState(saved ? "ready" : "denied");
     } else {
       navigator.geolocation.getCurrentPosition(
         (position) => {
-          const next = around(position.coords.latitude, position.coords.longitude);
-          setHere({ lat: position.coords.latitude, lon: position.coords.longitude });
+          const nextHere = { lat: position.coords.latitude, lon: position.coords.longitude };
+          setHere(nextHere);
           setLocateState("ready");
-          pull(next);
+          localStorage.setItem("restroute-here", JSON.stringify(nextHere));
+          pull(around(nextHere.lat, nextHere.lon));
         },
-        () => setLocateState("denied"),
-        { enableHighAccuracy: false, timeout: 12000, maximumAge: 120000 },
+        () => setLocateState(saved ? "ready" : "denied"),
+        { enableHighAccuracy: false, timeout: 4000, maximumAge: 300000 },
       );
     }
     return () => {
@@ -589,7 +605,7 @@ export function RestRouteApp() {
         setLocateState("denied");
         setNote("Location was blocked. Allow it to see the nearest stops.");
       },
-      { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 },
+      { enableHighAccuracy: false, timeout: 4000, maximumAge: 300000 },
     );
   }
 
@@ -692,6 +708,7 @@ export function RestRouteApp() {
         />
       ) : (
         <div className="relative min-h-0 flex-1">
+          <Suspense fallback={<div className="absolute inset-0 bg-paper" />}>
           <StopMap
             stops={visible}
             selectedId={selectedId}
@@ -703,6 +720,7 @@ export function RestRouteApp() {
             you={here}
             route={route}
           />
+          </Suspense>
           <div className="pointer-events-none absolute inset-x-0 top-0 z-[500] flex flex-col gap-2 p-3 lg:pl-[25rem]">
             {searchOpen ? (
             <div className="pointer-events-auto w-full max-w-xl rounded-3xl bg-card p-2 shadow-lg">
