@@ -1,4 +1,4 @@
-import { kmBetween, type Amenity, type Region, type Stop } from "@/data/stops";
+import { kmBetween, wheelchairAccess, type Amenity, type Region, type Stop } from "@/data/stops";
 import { appleMapsConfigured, appleMapsToken } from "@/lib/apple-maps-token.server";
 import { env } from "@/lib/env.server";
 import { GeoIndex, decodeGeohash, geohashRing } from "@/lib/geo-index";
@@ -69,7 +69,7 @@ function amenitiesFromTags(tags: Record<string, string>): Amenity[] {
   const list: Amenity[] = ["open"];
   if (yes(tags, "toilets") || tags.amenity === "toilets" || tags.highway === "rest_area" || tags.highway === "services") list.push("restroom");
   const food = tags.amenity === "restaurant" || tags.amenity === "fast_food" || tags.amenity === "cafe" || tags.amenity === "food_court" || tags.food === "yes";
-  if (tags.wheelchair === "yes" || tags["toilets:wheelchair"] === "yes") list.push("accessible");
+  if (wheelchairAccess(tags)) list.push("accessible");
   if (yes(tags, "heated") || yes(tags, "heating")) list.push("heated");
   if (tags.fee === "no") list.push("free");
   if (yes(tags, "changing_table")) list.push("changing", "family");
@@ -527,7 +527,13 @@ const KIND_FILTER: Record<string, string[]> = {
     '["amenity"~"^(restaurant|fast_food|cafe)$"]["changing_table"="yes"]',
   ],
   heated: ['["heated"="yes"]', '["heating"="yes"]'],
-  accessible: ['["wheelchair"="yes"]', '["toilets:wheelchair"="yes"]'],
+  accessible: [
+    '["highway"~"^(rest_area|services)$"]["wheelchair"~"^(yes|designated)$"]',
+    '["highway"~"^(rest_area|services)$"]["toilets:wheelchair"~"^(yes|designated)$"]',
+    '["amenity"~"^(toilets|fuel|restaurant|fast_food|cafe|charging_station)$"]["wheelchair"~"^(yes|designated)$"]',
+    '["amenity"~"^(toilets|fuel|restaurant|fast_food|cafe|charging_station)$"]["toilets:wheelchair"~"^(yes|designated)$"]',
+    '["leisure"~"^(picnic_site|park)$"]["wheelchair"~"^(yes|designated)$"]',
+  ],
   free: ['["fee"="no"]'],
   clean: ['["highway"="rest_area"]', '["highway"="services"]'],
   safety: ['["highway"="rest_area"]', '["highway"="services"]'],
@@ -580,6 +586,7 @@ function elementToStop(
     family: "Family washroom",
     familyeats: "Family friendly",
     heated: "Heated",
+    accessible: "Accessible stop",
   };
   const matched = kinds.find((kind) => (kind === "rest" ? rest : diets.includes(kind) || amenities.includes(kind as Amenity)));
   const name = tags.name || tags.brand || tags.operator || (matched ? labels[matched] : "") || (rest ? "Rest area" : "Stop");

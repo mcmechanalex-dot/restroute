@@ -64,7 +64,7 @@ export const FILTERS: { id: Amenity | "all"; label: string }[] = [
   { id: "restroom", label: "Washroom" },
   { id: "clean", label: "Cleanliness" },
   { id: "safety", label: "Safety" },
-  { id: "accessible", label: "Accessibility" },
+  { id: "accessible", label: "Accessible" },
   { id: "open", label: "Open now" },
   { id: "free", label: "Free" },
   { id: "changing", label: "Changing station" },
@@ -108,6 +108,14 @@ export const CHECKLIST_NEEDS: { id: Amenity; label: string }[] = [
   { id: "dump", label: "Sanidump" },
   { id: "ev", label: "EV charging" },
 ];
+
+export function wheelchairAccess(tags: Record<string, string | undefined>) {
+  const marked = (value?: string) => {
+    const text = (value || "").trim().toLowerCase();
+    return text === "yes" || text === "designated";
+  };
+  return marked(tags.wheelchair) || marked(tags["toilets:wheelchair"]);
+}
 
 export function isOpenNow(hours?: string, now = new Date()): boolean | null {
   if (!hours) return null;
