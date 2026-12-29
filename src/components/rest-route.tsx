@@ -28,7 +28,7 @@ import { restPhrase } from "@/lib/rest-words";
 import { checkWeather, findPlace, planTrip, FOOD_DIETS, type DietId, type TripConditions, type TripPlan } from "@/lib/trip-plan";
 import { listStopChecks, saveStopCheck, type StopCheck } from "@/lib/stop-checks";
 import { listGuestDetails, saveGuestDetails, type GuestAmenity } from "@/lib/stop-details";
-import { createGuestStop, loadGuestStops } from "@/lib/guest-stops";
+import { createGuestStop, loadGuestStops, removeGuestStop, updateGuestStop } from "@/lib/guest-stops";
 import { loadPlacePhotos } from "@/lib/place-photos";
 import { OWNER_SESSION_KEY, checkOwnerSession, signInOwner } from "@/lib/owner-auth";
 
@@ -208,6 +208,7 @@ export function RestRouteApp() {
   const [ratingStop, setRatingStop] = useState<Stop | null>(null);
   const [showAd, setShowAd] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [editStop, setEditStop] = useState<Stop | null>(null);
   const [showCheck, setShowCheck] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const [showPrivacy, setShowPrivacy] = useState(false);
@@ -1505,6 +1506,11 @@ export function RestRouteApp() {
                           <button type="button" onClick={() => setDetailStop(stop)} className="rounded-full bg-paper px-2 py-1 text-xs font-semibold text-teal-deep">
                             Add details
                           </button>
+                          {stop.tags.includes("Guest") ? (
+                            <button type="button" onClick={() => setEditStop(stop)} className="rounded-full bg-paper px-2 py-1 text-xs font-semibold text-navy">
+                              Edit
+                            </button>
+                          ) : null}
                           <a href={directionsUrl(stop)} target="_blank" rel="noreferrer" className="rounded-full bg-teal px-2 py-1 text-xs font-semibold text-navy">
                             Directions
                           </a>
@@ -1562,11 +1568,36 @@ export function RestRouteApp() {
         </Panel>
       ) : null}
       {showAd ? <AdvertiseDialog onClose={() => { setShowAd(false); setView("explore"); }} onSubmit={addSponsored} /> : null}
-      {showAdd ? (
+      {(showAdd || editStop) ? (
         <AddStopDialog
-          origin={lookAt ?? here ?? { lat: 43.7, lon: -79.4 }}
-          onClose={() => setShowAdd(false)}
+          key={editStop?.id || "new"}
+          origin={editStop ? { lat: editStop.lat, lon: editStop.lon } : lookAt ?? here ?? { lat: 43.7, lon: -79.4 }}
+          start={editStop ? { id: editStop.id, name: editStop.name, amenities: editStop.amenities } : undefined}
+          onClose={() => {
+            setShowAdd(false);
+            setEditStop(null);
+          }}
+          onDelete={
+            editStop
+              ? async () => {
+                  await removeGuestStop({ data: { id: editStop.id } });
+                  setGuestStops((current) => current.filter((item) => item.id !== editStop.id));
+                  setEditStop(null);
+                  setShowAdd(false);
+                  setNote(`${editStop.name} was removed.`);
+                }
+              : undefined
+          }
           onSave={async (stop) => {
+            if (stop.id.startsWith("guest-")) {
+              const saved = await updateGuestStop({
+                data: { id: stop.id, name: stop.name, lat: stop.lat, lon: stop.lon, amenities: stop.amenities },
+              });
+              if (saved) setGuestStops((current) => current.map((item) => (item.id === saved.id ? saved : item)));
+              setEditStop(null);
+              setNote(`${stop.name} was updated.`);
+              return;
+            }
             const saved = await createGuestStop({
               data: { name: stop.name, lat: stop.lat, lon: stop.lon, amenities: stop.amenities },
             });
@@ -1762,18 +1793,24 @@ function CheckDialog({
 
 function AddStopDialog({
   origin,
+  start,
   onClose,
   onSave,
+  onDelete,
 }: {
   origin: { lat: number; lon: number };
+  start?: { id: string; name: string; amenities: Amenity[] };
   onClose: () => void;
   onSave: (stop: Stop) => Promise<void>;
+  onDelete?: () => Promise<void>;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(start?.name || "");
   const [placeQuery, setPlaceQuery] = useState("");
   const [pin, setPin] = useState(origin);
-  const [pinNote, setPinNote] = useState("Move the map. The pin stays in the middle.");
-  const [picked, setPicked] = useState<GuestAmenity[]>([]);
+  const [pinNote, setPinNote] = useState(start ? "Drag the map to move this pin." : "Move the map. The pin stays in the middle.");
+  const [picked, setPicked] = useState<GuestAmenity[]>(() =>
+    (start?.amenities || []).filter((item): item is GuestAmenity => DETAIL_CHOICES.some((choice) => choice.id === item)),
+  );
   const [busy, setBusy] = useState(false);
   const [finding, setFinding] = useState(false);
   const mapNode = useRef<HTMLDivElement | null>(null);
@@ -1838,7 +1875,7 @@ function AddStopDialog({
           if (busy) return;
           setBusy(true);
           onSave({
-            id: "new",
+            id: start?.id || "new",
             name: name.trim(),
             highway: "GUEST",
             corridor: "All",
@@ -1857,8 +1894,10 @@ function AddStopDialog({
         }}
       >
         <div className="shrink-0 px-5 pt-5">
-          <h2 className="text-xl font-extrabold">Add new stop</h2>
-          <p className="mt-1 text-sm text-muted">Drag the map under the pin. On a phone, a tap does not move it.</p>
+          <h2 className="text-xl font-extrabold">{start ? "Edit stop" : "Add new stop"}</h2>
+          <p className="mt-1 text-sm text-muted">
+            {start ? "Change the name, the pin, or the details. Anyone can edit a stop a guest added." : "Drag the map under the pin. On a phone, a tap does not move it."}
+          </p>
           <div className="mt-3 flex gap-2">
             <input
               value={placeQuery}
@@ -1910,11 +1949,24 @@ function AddStopDialog({
             })}
           </div>
           <div className="mt-4 flex justify-end gap-2">
+            {onDelete ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (busy) return;
+                  setBusy(true);
+                  onDelete().catch(() => setBusy(false));
+                }}
+                className="mr-auto rounded-xl border border-line px-4 py-2.5 text-sm font-semibold text-warn"
+              >
+                Delete
+              </button>
+            ) : null}
             <button type="button" onClick={onClose} className="rounded-xl border border-line px-4 py-2.5 text-sm font-semibold">
               Cancel
             </button>
             <button type="submit" disabled={busy} className="rounded-xl bg-navy px-4 py-2.5 text-sm font-semibold text-card disabled:opacity-50">
-              {busy ? "Saving…" : "Add stop"}
+              {busy ? "Saving…" : start ? "Save" : "Add stop"}
             </button>
           </div>
         </div>

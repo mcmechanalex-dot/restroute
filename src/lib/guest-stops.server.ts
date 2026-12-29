@@ -12,6 +12,15 @@ export type GuestStopInput = {
 };
 
 const memory: Stop[] = [];
+let purgedRidge = false;
+
+function purgeRidgeFromMemory() {
+  if (purgedRidge) return;
+  purgedRidge = true;
+  for (let index = memory.length - 1; index >= 0; index -= 1) {
+    if (memory[index].name.trim().toLowerCase() === "ridge rocket") memory.splice(index, 1);
+  }
+}
 
 function allowed(value: string): value is GuestAmenity {
   return (ALLOWED as readonly string[]).includes(value);
@@ -51,6 +60,16 @@ async function table() {
       created_at timestamptz not null default now()
     )
   `;
+  await sql`
+    create table if not exists app_flags (
+      key text primary key
+    )
+  `;
+  const marked = await sql.query<{ key: string }>(
+    `insert into app_flags (key) values ('removed-ridge-rocket') on conflict (key) do nothing returning key`,
+  );
+  if (marked.length) await sql.query(`delete from guest_stops where lower(trim(name)) = 'ridge rocket'`);
+  purgeRidgeFromMemory();
   return sql;
 }
 
@@ -89,4 +108,38 @@ export async function saveGuestStop(input: GuestStopInput): Promise<Stop> {
     return stop;
   }
   return stop;
+}
+
+export async function updateGuestStop(id: string, input: GuestStopInput): Promise<Stop | null> {
+  if (!id.startsWith("guest-")) return null;
+  const amenities = [...new Set(input.amenities.filter(allowed))];
+  const stop = asStop(id, input.name, input.lat, input.lon, amenities);
+  const index = memory.findIndex((item) => item.id === id);
+  if (index >= 0) memory[index] = stop;
+  else memory.unshift(stop);
+  try {
+    const sql = await table();
+    await sql.query(
+      `insert into guest_stops (id, name, lat, lon, amenities)
+       values ($1, $2, $3, $4, $5)
+       on conflict (id) do update set name = excluded.name, lat = excluded.lat, lon = excluded.lon, amenities = excluded.amenities`,
+      [id, input.name, input.lat, input.lon, amenities.join(",")],
+    );
+  } catch {
+    return stop;
+  }
+  return stop;
+}
+
+export async function deleteGuestStop(id: string): Promise<boolean> {
+  if (!id.startsWith("guest-")) return false;
+  const index = memory.findIndex((item) => item.id === id);
+  if (index >= 0) memory.splice(index, 1);
+  try {
+    const sql = await table();
+    await sql.query(`delete from guest_stops where id = $1`, [id]);
+  } catch {
+    return true;
+  }
+  return true;
 }
