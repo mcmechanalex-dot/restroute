@@ -30,7 +30,7 @@ export function StopMap({
   stops: Stop[];
   selectedId: string | null;
   onSelect: (id: string) => void;
-  onBounds?: (bounds: { south: number; west: number; north: number; east: number }) => void;
+  onBounds?: (bounds: { south: number; west: number; north: number; east: number }, fromUser?: boolean) => void;
   route?: { lat: number; lon: number }[];
   you?: { lat: number; lon: number } | null;
   focus?: { lat: number; lon: number; token: number } | null;
@@ -78,14 +78,26 @@ export function StopMap({
         if (src.startsWith("blob:")) URL.revokeObjectURL(src);
       });
       tiles.addTo(map);
+      let fromUser = false;
+      map.on("dragstart", () => {
+        fromUser = true;
+      });
+      map.on("zoomstart", (event) => {
+        if ("originalEvent" in event && event.originalEvent) fromUser = true;
+      });
       map.on("moveend", () => {
         const bounds = map.getBounds();
-        onBoundsRef.current?.({
-          south: bounds.getSouth(),
-          west: bounds.getWest(),
-          north: bounds.getNorth(),
-          east: bounds.getEast(),
-        });
+        const user = fromUser;
+        fromUser = false;
+        onBoundsRef.current?.(
+          {
+            south: bounds.getSouth(),
+            west: bounds.getWest(),
+            north: bounds.getNorth(),
+            east: bounds.getEast(),
+          },
+          user,
+        );
       });
       mapRef.current = map;
       layerRef.current = L.layerGroup().addTo(map);
@@ -169,7 +181,7 @@ export function StopMap({
     const map = mapRef.current;
     if (!ready || !map || !focus) return;
     map.setView([focus.lat, focus.lon], 12);
-  }, [ready, focus]);
+  }, [ready, focus?.token]);
 
   const seenSelection = useRef(false);
 

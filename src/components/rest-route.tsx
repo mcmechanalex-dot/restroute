@@ -212,7 +212,7 @@ export function RestRouteApp() {
   const [ownPhotos, setOwnPhotos] = useState<Record<string, string>>({});
   const [activeIdea, setActiveIdea] = useState<string | null>(null);
   const [mapBounds, setMapBounds] = useState<MapBounds | null>(null);
-  const boundsHandler = useRef<(bounds: MapBounds) => void>(() => {});
+  const boundsHandler = useRef<(bounds: MapBounds, fromUser?: boolean) => void>(() => {});
 
   useEffect(() => {
     setFavorites(loadList(FAV_KEY));
@@ -269,6 +269,8 @@ export function RestRouteApp() {
 
   const lookAtRef = useRef(lookAt);
   lookAtRef.current = lookAt;
+  const routeRef = useRef(route);
+  routeRef.current = route;
 
   useEffect(() => {
     const boundsRef: { current: MapBounds | null } = { current: null };
@@ -280,10 +282,10 @@ export function RestRouteApp() {
         if (stopped) return;
         if (result.stops.length) {
           const focus = lookAtRef.current;
-          if (focus) {
+          if (focus && routeRef.current.length < 2) {
             const midLat = (bounds.south + bounds.north) / 2;
             const midLon = (bounds.west + bounds.east) / 2;
-            if (kmBetween(focus.lat, focus.lon, midLat, midLon) > 80) return;
+            if (kmBetween(focus.lat, focus.lon, midLat, midLon) > 40) return;
           }
           setLive(result.stops);
           setPlaceChanges(watchPlaceChanges(bounds, result.stops));
@@ -296,12 +298,16 @@ export function RestRouteApp() {
       }
     }
     let firstMove = true;
-    const onBounds = (bounds: MapBounds) => {
+    let userMove = false;
+    const onBounds = (bounds: MapBounds, fromUser = false) => {
       boundsRef.current = bounds;
+      if (fromUser) userMove = true;
       window.clearTimeout(timer);
-      const wait = firstMove ? 0 : 500;
+      const wait = firstMove ? 0 : 400;
       firstMove = false;
       timer = window.setTimeout(() => {
+        const movedByUser = userMove;
+        userMove = false;
         setMapBounds((current) => {
           if (!current) return bounds;
           const shift =
@@ -311,6 +317,16 @@ export function RestRouteApp() {
             Math.abs(current.east - bounds.east);
           return shift < 0.25 ? current : bounds;
         });
+        if (movedByUser && routeRef.current.length < 2) {
+          const midLat = (bounds.south + bounds.north) / 2;
+          const midLon = (bounds.west + bounds.east) / 2;
+          const current = lookAtRef.current;
+          if (!current || kmBetween(current.lat, current.lon, midLat, midLon) >= 6) {
+            const next = { lat: midLat, lon: midLon, label: "this area", token: current?.token ?? 0 };
+            lookAtRef.current = next;
+            setLookAt(next);
+          }
+        }
         pull(bounds);
       }, wait);
     };
@@ -981,7 +997,7 @@ export function RestRouteApp() {
               setSelectedId(id);
               setSheet("peek");
             }}
-            onBounds={(bounds) => boundsHandler.current(bounds)}
+            onBounds={(bounds, fromUser) => boundsHandler.current(bounds, fromUser)}
             you={here}
             route={route}
             focus={lookAt}
@@ -1217,7 +1233,7 @@ export function RestRouteApp() {
             </button>
             <div className="flex items-center justify-between gap-2 px-4 pb-2">
               <div className="min-w-0">
-                <h2 className="truncate font-bold">{route.length > 1 ? "Stops on this drive" : lookAt && lookAt.label !== "You" ? `Near ${lookAt.label.split(",")[0]}` : here || lookAt ? "Nearest to you" : "Rest stops"}</h2>
+                <h2 className="truncate font-bold">{route.length > 1 ? "Stops on this drive" : lookAt?.label === "this area" ? "Around this area" : lookAt && lookAt.label !== "You" ? `Near ${lookAt.label.split(",")[0]}` : here || lookAt ? "Nearest to you" : "Rest stops"}</h2>
                 <p className="text-xs text-muted">
                   {filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} ${visible.length === 1 ? "place" : "places"}`}
                   {filterSummary.length ? ` · ${filterSummary.join(" · ")}` : ""}
