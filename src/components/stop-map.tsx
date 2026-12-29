@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { Stop } from "@/data/stops";
+import { cachedTileSrc } from "@/lib/map-tile-cache";
 import "leaflet/dist/leaflet.css";
+
+const TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
 
 function leafletApi(mod: typeof import("leaflet")) {
   const wrapped = mod as typeof import("leaflet") & { default?: typeof import("leaflet") };
@@ -51,10 +54,30 @@ export function StopMap({
       if (cancelled || !node || mapRef.current) return;
       const map = L.map(node, { zoomControl: false, attributionControl: false }).setView([43.7, -79.4], 8);
       L.control.zoom({ position: "bottomright" }).addTo(map);
-      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+      const Cached = L.TileLayer.extend({
+        createTile(coords: { x: number; y: number; z: number }, done: (error: Error | undefined, tile: HTMLElement) => void) {
+          const img = document.createElement("img");
+          img.alt = "";
+          const key = `${coords.z}/${coords.x}/${coords.y}`;
+          const url = (this as unknown as { getTileUrl: (point: { x: number; y: number; z: number }) => string }).getTileUrl(coords);
+          cachedTileSrc(key, url)
+            .then((src) => {
+              img.src = src;
+              done(undefined, img);
+            })
+            .catch((error: Error) => done(error, img));
+          return img;
+        },
+      });
+      const tiles = new (Cached as unknown as new (url: string, options: object) => import("leaflet").TileLayer)(TILES, {
         attribution: 'Places &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Tiles &copy; Esri',
         maxZoom: 18,
-      }).addTo(map);
+      });
+      tiles.on("tileunload", (event) => {
+        const src = (event.tile as HTMLImageElement).src;
+        if (src.startsWith("blob:")) URL.revokeObjectURL(src);
+      });
+      tiles.addTo(map);
       map.on("moveend", () => {
         const bounds = map.getBounds();
         onBoundsRef.current?.({

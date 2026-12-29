@@ -595,7 +595,7 @@ export function RestRouteApp() {
     if (!visible.length || (!lookAt && route.length < 2 && !here)) return;
     try {
       localStorage.setItem(CACHE_KEY, JSON.stringify(visible.slice(0, 40)));
-      setOfflineNote("These stops are saved on this phone if the signal drops.");
+      setOfflineNote("These stops, and the roads you just viewed, are saved on this phone.");
     } catch {
       setOfflineNote("");
     }
