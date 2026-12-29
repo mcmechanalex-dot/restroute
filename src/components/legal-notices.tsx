@@ -7,7 +7,7 @@ export function PrivacyCopy() {
       <p>RestRoute helps you find a place to stop. You do not need an account to use the map.</p>
       <p>If you choose “Use my location,” that position is used only to sort nearby stops. It is not saved as a travel history, and it is not sold.</p>
       <p>When the map looks up places, the area on the screen is sent to OpenStreetMap’s public servers. That request does not include your name.</p>
-      <p>A clean or not-clean mark is shared with the time and the stop only. It has no name and no account. Ratings, photos, favorites, the checklist, and the record that you accepted the terms stay in this browser until you clear the site data. A photo is checked on the device. Close-ups of people are refused and are not kept.</p>
+      <p>A clean or not-clean mark, and any amenity a guest adds to a stop, is shared with the time and the stop only. It has no name and no account. Ratings, photos, favorites, the checklist, and the record that you accepted the terms stay in this browser until you clear the site data. Recent searches keep only the place name and map position, so you can reopen them. Stop details are not stored as a copy on the phone. A photo is checked on the device. Close-ups of people are refused and are not kept.</p>
       <p>Sponsored cards are chosen from the filters on this device. Your route is not sent to an advertiser.</p>
       <p>Weather, if you turn it on, asks a public weather service about the area you are viewing.</p>
       <p>Owner analytics are private. They are not part of the public site. Only the owner can sign in to see them.</p>

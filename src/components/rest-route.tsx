@@ -26,6 +26,7 @@ import { recentCheckAt, reviewClock } from "@/lib/review-time";
 import { restPhrase } from "@/lib/rest-words";
 import { checkWeather, findPlace, planTrip, FOOD_DIETS, type DietId, type TripConditions, type TripPlan } from "@/lib/trip-plan";
 import { listStopChecks, saveStopCheck, type StopCheck } from "@/lib/stop-checks";
+import { listGuestDetails, saveGuestDetails, type GuestAmenity } from "@/lib/stop-details";
 import { OWNER_SESSION_KEY, checkOwnerSession, signInOwner } from "@/lib/owner-auth";
 
 type View = "explore" | "business" | "revenue";
@@ -36,13 +37,26 @@ const EXTRA_KEY = "restroute-added";
 const TERMS_KEY = "restroute_terms_accepted";
 const CHECK_KEY = "restroute-checklist";
 const RATE_KEY = "restroute-ratings";
-const CACHE_KEY = "restroute-offline-stops";
 const CHECKS_KEY = "restroute-checks";
 const DRIVE_KEY = "restroute-drive-stops";
 const CLOSURE_KEY = "restroute-closures";
 const CLAIM_KEY = "restroute-claims";
 const PHOTO_KEY = "restroute-photos";
 const WEATHER_KEY = "restroute-weather";
+const RECENT_KEY = "restroute-recent";
+
+const DETAIL_CHOICES: { id: GuestAmenity; label: string }[] = [
+  { id: "restroom", label: "Washroom" },
+  { id: "accessible", label: "Accessible" },
+  { id: "changing", label: "Changing station" },
+  { id: "heated", label: "Heated" },
+  { id: "family", label: "Family washroom" },
+  { id: "picnic", label: "Picnic" },
+  { id: "fuel", label: "Fuel" },
+  { id: "food", label: "Food" },
+];
+
+type RecentView = { label: string; lat: number; lon: number; at: string };
 
 type Closure = { id: string; what: string; at: string };
 type OfferClaim = { id: string; name: string; offer: string; at: string };
@@ -196,7 +210,10 @@ export function RestRouteApp() {
   const [closures, setClosures] = useState<Closure[]>([]);
   const [reportStop, setReportStop] = useState<Stop | null>(null);
   const [checks, setChecks] = useState<Record<string, StopCheck>>({});
-  const [offlineNote, setOfflineNote] = useState("");
+  const [details, setDetails] = useState<Record<string, GuestAmenity[]>>({});
+  const [detailStop, setDetailStop] = useState<Stop | null>(null);
+  const [recent, setRecent] = useState<RecentView[]>([]);
+  const [showRecent, setShowRecent] = useState(false);
   const [claims, setClaims] = useState<OfferClaim[]>([]);
   const [startText, setStartText] = useState("");
   const [destText, setDestText] = useState("");
@@ -230,7 +247,17 @@ export function RestRouteApp() {
       if (Array.isArray(storedClaims)) setClaims(storedClaims as OfferClaim[]);
       const storedPhotos = JSON.parse(localStorage.getItem(PHOTO_KEY) || "{}");
       if (storedPhotos && typeof storedPhotos === "object") setOwnPhotos(storedPhotos as Record<string, string>);
+      const storedRecent = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+      if (Array.isArray(storedRecent)) {
+        setRecent(
+          storedRecent.filter(
+            (item) => item && typeof item.label === "string" && typeof item.lat === "number" && typeof item.lon === "number",
+          ) as RecentView[],
+        );
+      }
       setShowWeather(localStorage.getItem(WEATHER_KEY) === "1");
+      const storedClosures = JSON.parse(localStorage.getItem(CLOSURE_KEY) || "[]");
+      if (Array.isArray(storedClosures)) setClosures(storedClosures as Closure[]);
     } catch {
       setAdded([]);
     }
@@ -243,17 +270,6 @@ export function RestRouteApp() {
         })
         .catch(() => localStorage.removeItem(OWNER_SESSION_KEY));
     }
-    try {
-      const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || "[]");
-      if (Array.isArray(cached) && cached.length) {
-        setLive(cached as Stop[]);
-        setOfflineNote("Showing the stretch saved on this phone.");
-      }
-      const storedClosures = JSON.parse(localStorage.getItem(CLOSURE_KEY) || "[]");
-      if (Array.isArray(storedClosures)) setClosures(storedClosures as Closure[]);
-    } catch {
-      setOfflineNote("");
-    }
   }, []);
 
   const stops = useMemo(() => {
@@ -262,10 +278,11 @@ export function RestRouteApp() {
     for (const stop of [...filterHits, ...live, ...added, ...SEED_STOPS]) {
       if (seen.has(stop.id)) continue;
       seen.add(stop.id);
-      merged.push(stop);
+      const extra = details[stop.id];
+      merged.push(extra?.length ? { ...stop, amenities: [...new Set([...stop.amenities, ...extra])] } : stop);
     }
     return merged;
-  }, [added, live, filterHits]);
+  }, [added, live, filterHits, details]);
 
   const lookAtRef = useRef(lookAt);
   lookAtRef.current = lookAt;
@@ -289,8 +306,6 @@ export function RestRouteApp() {
           }
           setLive(result.stops);
           setPlaceChanges(watchPlaceChanges(bounds, result.stops));
-          localStorage.setItem(CACHE_KEY, JSON.stringify(result.stops));
-          setOfflineNote("This stretch is saved on this phone for a dead zone.");
         }
         setLiveInfo(result);
       } catch {
@@ -606,20 +621,30 @@ export function RestRouteApp() {
         });
       })
       .catch(() => undefined);
+    listGuestDetails({ data: { ids } })
+      .then((rows) => {
+        if (stopped || !rows.length) return;
+        setDetails((current) => {
+          const merged = { ...current };
+          for (const row of rows) merged[row.stopId] = row.amenities;
+          return merged;
+        });
+      })
+      .catch(() => undefined);
     return () => {
       stopped = true;
     };
   }, [visibleKey]);
 
-  useEffect(() => {
-    if (!visible.length || (!lookAt && route.length < 2 && !here)) return;
-    try {
-      localStorage.setItem(CACHE_KEY, JSON.stringify(visible.slice(0, 40)));
-      setOfflineNote("These stops, and the roads you just viewed, are saved on this phone.");
-    } catch {
-      setOfflineNote("");
-    }
-  }, [visibleKey, lookAt, route.length, here]);
+  function rememberView(label: string, lat: number, lon: number) {
+    const short = label.split(",")[0]?.trim();
+    if (!short || short === "this area") return;
+    setRecent((current) => {
+      const next = [{ label: short, lat, lon, at: new Date().toISOString() }, ...current.filter((item) => item.label !== short)].slice(0, 12);
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      return next;
+    });
+  }
 
   function knownLine(stop: Stop) {
     const check = checks[stop.id];
@@ -829,6 +854,7 @@ export function RestRouteApp() {
         setLocateState("ready");
         setStartText("Current location");
         setLookAt({ ...next, label: "You", token: Date.now() });
+        rememberView("Near me", next.lat, next.lon);
         localStorage.setItem("restroute-here", JSON.stringify(next));
         setNote("Showing the closest stops to you.");
       },
@@ -903,6 +929,7 @@ export function RestRouteApp() {
     if (named) {
       setSelectedId(named.id);
       setLookAt({ lat: named.lat, lon: named.lon, label: named.name, token: Date.now() });
+      rememberView(named.name, named.lat, named.lon);
       setSheet("peek");
       setNote(`Showing ${named.name}.`);
       return;
@@ -915,6 +942,7 @@ export function RestRouteApp() {
         if (partial) {
           setSelectedId(partial.id);
           setLookAt({ lat: partial.lat, lon: partial.lon, label: partial.name, token: Date.now() });
+          rememberView(partial.name, partial.lat, partial.lon);
           setSheet("peek");
           setNote(`Showing ${partial.name}.`);
           return;
@@ -923,6 +951,7 @@ export function RestRouteApp() {
         return;
       }
       setLookAt({ lat: place.lat, lon: place.lon, label: place.label, token: Date.now() });
+      rememberView(place.label, place.lat, place.lon);
       setShowMore(false);
       setSheet("peek");
       setNote(`Showing stops near ${place.label}.`);
@@ -1077,7 +1106,6 @@ export function RestRouteApp() {
               {filterLoading ? "Updating the map and the list…" : `${visible.length} ${visible.length === 1 ? "place" : "places"}`}
               {filterSummary.length ? ` with ${filterSummary.join(" and ")}` : " on the map"}
             </p>
-            {offlineNote ? <p className="pointer-events-none w-fit max-w-xl text-[11px] text-navy/80">{offlineNote}</p> : null}
             {filters.includes("food") ? (
               <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1">
                 {FOOD_DIETS.map((diet) => (
@@ -1239,10 +1267,21 @@ export function RestRouteApp() {
               <div className="min-w-0">
                 <h2 className="truncate font-bold">{route.length > 1 ? "Stops on this drive" : lookAt?.label === "this area" ? "Around this area" : lookAt && lookAt.label !== "You" ? `Near ${lookAt.label.split(",")[0]}` : here || lookAt ? "Nearest to you" : "Rest stops"}</h2>
                 <p className="text-xs text-muted">
-                  {filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} ${visible.length === 1 ? "place" : "places"}`}
-                  {filterSummary.length ? ` · ${filterSummary.join(" · ")}` : ""}
+                  {showRecent ? "Searches you can reopen" : filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} ${visible.length === 1 ? "place" : "places"}`}
+                  {!showRecent && filterSummary.length ? ` · ${filterSummary.join(" · ")}` : ""}
                 </p>
               </div>
+              <button
+                type="button"
+                aria-pressed={showRecent}
+                onClick={() => {
+                  setShowRecent((value) => !value);
+                  setSheet("stops");
+                }}
+                className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold ${showRecent ? "bg-navy text-card" : "bg-paper text-navy"}`}
+              >
+                Recent
+              </button>
             </div>
             {sheet === "peek" && !featured ? (
               <p className="mx-3 mb-3 text-sm text-muted lg:hidden">{emptyReason}</p>
@@ -1292,7 +1331,31 @@ export function RestRouteApp() {
                   </ul>
                 </div>
               ) : null}
-              {filterLoading && visible.length === 0 ? (
+              {showRecent ? (
+                recent.length === 0 ? (
+                  <p className="rounded-2xl border border-dashed border-line p-4 text-sm text-muted">
+                    Places you search will show up here, so you can reopen them when the signal drops.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {recent.map((item) => (
+                      <button
+                        key={`${item.label}-${item.at}`}
+                        type="button"
+                        onClick={() => {
+                          setLookAt({ lat: item.lat, lon: item.lon, label: item.label, token: Date.now() });
+                          setShowRecent(false);
+                          setSheet("peek");
+                        }}
+                        className="rounded-2xl border border-line bg-card px-3 py-3 text-left"
+                      >
+                        <span className="block font-bold">{item.label}</span>
+                        <span className="mt-0.5 block text-xs text-muted">{reviewClock(item.at)?.ago ?? "Viewed"}</span>
+                      </button>
+                    ))}
+                  </div>
+                )
+              ) : filterLoading && visible.length === 0 ? (
                 <p className="rounded-2xl border border-dashed border-line p-4 text-sm text-muted">
                   {route.length > 1 ? "Finding places along this drive…" : lookAt ? `Loading places near ${lookAt.label.split(",")[0]}…` : "Loading the nearest places…"}
                 </p>
@@ -1319,6 +1382,11 @@ export function RestRouteApp() {
                               <Star className="size-3.5 fill-gold text-gold" />
                               {visit ? scoreLine(visit.stars) : stop.reviews > 0 ? scoreLine(stop.rating) : "No rating yet"}
                             </span>
+                            {details[stop.id]?.length ? (
+                              <span className="mt-1 block text-xs text-teal-deep">
+                                Guest added: {details[stop.id].map((id) => DETAIL_CHOICES.find((choice) => choice.id === id)?.label || id).join(", ")}
+                              </span>
+                            ) : null}
                             {timed ? (
                               <span className={`mt-1 block text-xs ${timed.fresh ? "text-teal-deep" : "text-warn"}`}>
                                 {own ? "Your visit" : "Last check"} {timed.clock} · {timed.ago}. {timed.expect}
@@ -1354,6 +1422,9 @@ export function RestRouteApp() {
                           <button type="button" onClick={() => setRatingStop(stop)} className="rounded-full bg-paper px-2 py-1 text-xs font-semibold text-teal-deep">
                             Rate
                           </button>
+                          <button type="button" onClick={() => setDetailStop(stop)} className="rounded-full bg-paper px-2 py-1 text-xs font-semibold text-teal-deep">
+                            Add details
+                          </button>
                           <a href={directionsUrl(stop)} target="_blank" rel="noreferrer" className="rounded-full bg-teal px-2 py-1 text-xs font-semibold text-navy">
                             Directions
                           </a>
@@ -1385,6 +1456,19 @@ export function RestRouteApp() {
       )}
 
       {ratingStop ? <RateDialog stop={ratingStop} onClose={() => setRatingStop(null)} onSave={saveRating} /> : null}
+      {detailStop ? (
+        <DetailDialog
+          stop={detailStop}
+          listed={detailStop.amenities}
+          onClose={() => setDetailStop(null)}
+          onSave={async (amenities) => {
+            const saved = await saveGuestDetails({ data: { stopId: detailStop.id, amenities } });
+            setDetails((current) => ({ ...current, [saved.stopId]: saved.amenities }));
+            setDetailStop(null);
+            setNote(`Details added for ${detailStop.name}. The next guest can see them.`);
+          }}
+        />
+      ) : null}
       {reportStop ? (
         <Panel title={`Report ${reportStop.name}`} onClose={() => setReportStop(null)} action="Cancel">
           <p className="mt-2 text-sm text-muted">Only you will see this. It stays on this phone for 18 hours and is not shared with other travelers.</p>
@@ -1684,6 +1768,64 @@ function DriveStopDialog({ onClose, onSave }: { onClose: () => void; onSave: (na
           </button>
           <button type="submit" className="rounded-xl bg-navy px-4 py-2.5 text-sm font-semibold text-card">
             Add to this drive
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function DetailDialog({
+  stop,
+  listed,
+  onClose,
+  onSave,
+}: {
+  stop: Stop;
+  listed: Amenity[];
+  onClose: () => void;
+  onSave: (amenities: GuestAmenity[]) => Promise<void>;
+}) {
+  const [picked, setPicked] = useState<GuestAmenity[]>([]);
+  const [busy, setBusy] = useState(false);
+  const already = new Set(listed);
+  return (
+    <div className="fixed inset-0 z-[800] flex items-end justify-center bg-navy/50 sm:items-center sm:p-6">
+      <form
+        className="w-full rounded-t-3xl bg-card p-5 sm:max-w-md sm:rounded-3xl"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!picked.length || busy) return;
+          setBusy(true);
+          onSave(picked).catch(() => setBusy(false));
+        }}
+      >
+        <h2 className="text-xl font-extrabold">Add details</h2>
+        <p className="mt-1 text-sm text-muted">Mark what you found at {stop.name}. The next guest sees it. Your name is not attached.</p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {DETAIL_CHOICES.map((choice) => {
+            const on = already.has(choice.id) || picked.includes(choice.id);
+            return (
+              <button
+                key={choice.id}
+                type="button"
+                disabled={already.has(choice.id)}
+                aria-pressed={on}
+                onClick={() => setPicked((current) => (current.includes(choice.id) ? current.filter((item) => item !== choice.id) : [...current, choice.id]))}
+                className={`rounded-full px-3 py-1.5 text-sm ${on ? "bg-teal font-semibold text-navy" : "bg-paper text-navy"} disabled:opacity-70`}
+              >
+                {choice.label}
+                {already.has(choice.id) ? " · listed" : ""}
+              </button>
+            );
+          })}
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="rounded-xl border border-line px-4 py-2.5 text-sm font-semibold">
+            Cancel
+          </button>
+          <button type="submit" disabled={!picked.length || busy} className="rounded-xl bg-navy px-4 py-2.5 text-sm font-semibold text-card disabled:opacity-50">
+            {busy ? "Saving…" : "Share details"}
           </button>
         </div>
       </form>
