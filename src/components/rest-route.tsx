@@ -546,6 +546,10 @@ export function RestRouteApp() {
     return origin ? formatAway(origin, stop) : stop.location;
   }
 
+  const filterSummary = [
+    ...FILTERS.filter((item) => filters.includes(item.id)).map((item) => item.label),
+    ...FOOD_DIETS.filter((diet) => diets.includes(diet.id)).map((diet) => diet.label),
+  ];
   const sparseMarks = [
     ...FILTERS.filter((item) => SPARSE_FILTERS.includes(item.id) && filters.includes(item.id)).map((item) => item.label),
     ...FOOD_DIETS.filter((diet) => diets.includes(diet.id)).map((diet) => diet.label),
@@ -561,7 +565,9 @@ export function RestRouteApp() {
           ? `No chargers near here are marked ${evNetwork}.`
           : sparseMarks.length
             ? `No stops here are marked ${sparseMarks.join(", ")} on the public map. A blank mark usually means the detail was never added, not that the stop lacks it.`
-            : route.length > 1
+            : filters.length || diets.length
+              ? `No place near here has ${filterSummary.join(" and ")}. Every chosen filter has to match. Clear one to see more.`
+              : route.length > 1
               ? "No places came back for this drive."
               : "No matching places near you. Move the map or change a filter.";
 
@@ -583,6 +589,11 @@ export function RestRouteApp() {
     setRegion("Canada + USA");
     setEvNetwork("All EV networks");
     localStorage.setItem(CHECK_KEY, "[]");
+  }
+
+  function toggleFilter(id: FilterId) {
+    setFilters((current) => (id === "all" ? [] : current.includes(id) ? current.filter((chosen) => chosen !== id) : [...current, id]));
+    setSheet("stops");
   }
 
   function toggleFavorite(id: string) {
@@ -936,11 +947,10 @@ export function RestRouteApp() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() =>
-                    setFilters((current) => (current.includes(item.id) ? current.filter((chosen) => chosen !== item.id) : [...current, item.id]))
-                  }
+                  aria-pressed={filters.includes(item.id)}
+                  onClick={() => toggleFilter(item.id)}
                   className={`shrink-0 rounded-full px-3 py-1.5 text-sm shadow ${
-                    filters.includes(item.id) ? "bg-teal font-semibold text-navy" : "bg-card"
+                    filters.includes(item.id) ? "bg-navy font-semibold text-card ring-2 ring-teal" : "bg-card text-navy"
                   }`}
                 >
                   {item.label}
@@ -952,13 +962,20 @@ export function RestRouteApp() {
                 </button>
               ) : null}
             </div>
+            <p className="pointer-events-none w-fit max-w-xl rounded-full bg-card/95 px-3 py-1 text-xs font-semibold text-navy shadow">
+              {filterLoading ? "Updating the map and the list…" : `${visible.length} ${visible.length === 1 ? "place" : "places"}`}
+              {filterSummary.length ? ` with ${filterSummary.join(" and ")}` : " on the map"}
+            </p>
             {filters.includes("food") ? (
               <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1">
                 {FOOD_DIETS.map((diet) => (
                   <button
                     key={diet.id}
                     type="button"
-                    onClick={() => setDiets((current) => (current.includes(diet.id) ? current.filter((item) => item !== diet.id) : [...current, diet.id]))}
+                    onClick={() => {
+                      setDiets((current) => (current.includes(diet.id) ? current.filter((item) => item !== diet.id) : [...current, diet.id]));
+                      setSheet("stops");
+                    }}
                     className={`shrink-0 rounded-full px-3 py-1.5 text-sm shadow ${diets.includes(diet.id) ? "bg-teal font-semibold text-navy" : "bg-card"}`}
                   >
                     {diet.label}
@@ -967,7 +984,7 @@ export function RestRouteApp() {
                 <button
                   type="button"
                   onClick={() =>
-                    setFilters((current) => (current.includes("familyeats") ? current.filter((item) => item !== "familyeats") : [...current, "familyeats"]))
+                    toggleFilter("familyeats")
                   }
                   className={`shrink-0 rounded-full px-3 py-1.5 text-sm shadow ${filters.includes("familyeats") ? "bg-teal font-semibold text-navy" : "bg-card"}`}
                 >
@@ -1005,11 +1022,7 @@ export function RestRouteApp() {
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() =>
-                          setFilters((current) =>
-                            item.id === "all" ? [] : current.includes(item.id) ? current.filter((chosen) => chosen !== item.id) : [...current, item.id],
-                          )
-                        }
+                        onClick={() => toggleFilter(item.id)}
                         className={`rounded-full border px-3 py-1 text-xs ${
                           (item.id === "all" ? filters.length === 0 : filters.includes(item.id)) ? "border-teal bg-teal font-semibold text-navy" : "border-line bg-card"
                         }`}
@@ -1113,9 +1126,15 @@ export function RestRouteApp() {
             <div className="flex items-center justify-between gap-2 px-4 pb-2">
               <div className="min-w-0">
                 <h2 className="truncate font-bold">{route.length > 1 ? "Stops on this drive" : lookAt && lookAt.label !== "You" ? `Near ${lookAt.label.split(",")[0]}` : here || lookAt ? "Nearest to you" : "Rest stops"}</h2>
-                <p className="text-xs text-muted">{filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} places`}</p>
+                <p className="text-xs text-muted">
+                  {filterLoading && visible.length === 0 ? "Loading…" : `${visible.length} ${visible.length === 1 ? "place" : "places"}`}
+                  {filterSummary.length ? ` · ${filterSummary.join(" · ")}` : ""}
+                </p>
               </div>
             </div>
+            {sheet === "peek" && !featured ? (
+              <p className="mx-3 mb-3 text-sm text-muted lg:hidden">{emptyReason}</p>
+            ) : null}
             {sheet === "peek" && featured ? (
               <div className="mx-3 mb-3 flex items-center gap-2 lg:hidden">
               <button type="button" onClick={() => setSheet("stops")} className="flex min-w-0 flex-1 items-center gap-3 text-left">
