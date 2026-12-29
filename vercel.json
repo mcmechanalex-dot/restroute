@@ -1,13 +1,5 @@
 {
   "framework": null,
   "buildCommand": "npm run build",
-  "installCommand": "npm install --omit=dev --no-audit --no-fund",
-  "redirects": [
-    {
-      "source": "/:path*",
-      "has": [{ "type": "host", "value": "www.restroute.ai" }],
-      "destination": "https://restroute.ai/:path*",
-      "permanent": true
-    }
-  ]
+  "installCommand": "npm install --omit=dev --no-audit --no-fund"
 }
