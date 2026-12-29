@@ -442,10 +442,14 @@ export function RestRouteApp() {
           const nearest = [...onDrive].sort(
             (a, b) => kmBetween(origin.lat, origin.lon, a.lat, a.lon) - kmBetween(origin.lat, origin.lon, b.lat, b.lon),
           );
-          if (nearest.length || asked.length || !onRoute) setFilterHits(nearest);
-          else setFilterHits((current) => (current.length ? current : nearest));
-          if (nearest[0]) {
-            setSelectedId((current) => (nearest.some((stop) => stop.id === current) ? current : nearest[0].id));
+          if (nearest.length) setFilterHits(nearest);
+          else if (onRoute && !asked.length) setFilterHits((current) => (current.length ? current : nearest));
+          else {
+            setFilterHits((current) => current.filter((stop) => kmBetween(origin.lat, origin.lon, stop.lat, stop.lon) <= 40));
+          }
+          const close = nearest.find((stop) => kmBetween(origin.lat, origin.lon, stop.lat, stop.lon) <= 8);
+          if (close) {
+            setSelectedId((current) => (nearest.some((stop) => stop.id === current) ? current : close.id));
           }
           if (!nearest.length) setNote("");
         })

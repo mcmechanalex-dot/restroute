@@ -752,13 +752,14 @@ async function searchNearest(lat: number, lon: number, kinds: string[], country:
   const origin = { lat, lon };
   const index = new GeoIndex<Stop>();
   index.addAll(await loadGeohashCells(geohashRing(lat, lon, 5, 1), kinds).catch(() => [] as Stop[]));
-  let ranked = index.nearest(lat, lon, 40, 25, kmBetween, (stop) => inCountry(stop, country));
+  let ranked = index.nearest(lat, lon, 40, 30, kmBetween, (stop) => inCountry(stop, country));
   if (ranked.length < 5) {
     index.addAll(await loadGeohashCells(geohashRing(lat, lon, 5, 2), kinds).catch(() => [] as Stop[]));
     ranked = index.nearest(lat, lon, 40, 40, kmBetween, (stop) => inCountry(stop, country));
   }
-  if (ranked.length >= 4) return ranked;
-  const wide = await overpassNear(origin, kinds, 40).catch(() => [] as Stop[]);
+  const closest = ranked[0] ? kmBetween(origin.lat, origin.lon, ranked[0].lat, ranked[0].lon) : Number.POSITIVE_INFINITY;
+  if (ranked.length >= 8 && closest <= 12) return ranked;
+  const wide = await overpassNear(origin, kinds, closest <= 12 ? 20 : 30).catch(() => [] as Stop[]);
   const needed = kinds.filter((kind) => !ranked.some((stop) => hasKind(stop, kind)) && !wide.some((stop) => hasKind(stop, kind)));
   const fallback =
     needed.length
