@@ -15,6 +15,7 @@ import {
   type Stop,
 } from "@/data/stops";
 import { Logo } from "@/components/logo";
+import "leaflet/dist/leaflet.css";
 const StopMap = lazy(() => import("@/components/stop-map").then((mod) => ({ default: mod.StopMap })));
 import { getLivePlaces, searchFilterPlaces, watchPlaceChanges, type LivePlaces, type MapBounds, type PlaceChanges } from "@/lib/live-places";
 import { RateDialog } from "@/components/rate-dialog";
@@ -1769,51 +1770,69 @@ function AddStopDialog({
   onSave: (stop: Stop) => Promise<void>;
 }) {
   const [name, setName] = useState("");
+  const [placeQuery, setPlaceQuery] = useState("");
   const [pin, setPin] = useState(origin);
+  const [pinNote, setPinNote] = useState("Move the map. The pin stays in the middle.");
   const [picked, setPicked] = useState<GuestAmenity[]>([]);
   const [busy, setBusy] = useState(false);
+  const [finding, setFinding] = useState(false);
   const mapNode = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<{ setView: (center: [number, number], zoom: number) => void; getCenter: () => { lat: number; lng: number }; invalidateSize: () => void; remove: () => void } | null>(null);
 
   useEffect(() => {
     const node = mapNode.current;
     if (!node) return;
-    let map: { remove: () => void } | null = null;
-    let marker: { setLatLng: (latlng: [number, number]) => void } | null = null;
     let cancelled = false;
     (async () => {
       const leaflet = await import("leaflet");
-      if (cancelled) return;
+      if (cancelled || !mapNode.current) return;
       const L = leaflet.default;
-      const next = L.map(node, { zoomControl: false, attributionControl: false }).setView([origin.lat, origin.lon], 14);
-      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
-        maxZoom: 18,
-      }).addTo(next);
-      const icon = L.divIcon({
-        className: "pin-wrap",
-        iconSize: [18, 18],
-        iconAnchor: [9, 9],
-        html: '<div style="width:18px;height:18px;border-radius:999px;background:#12B8B0;border:2px solid #fff;box-shadow:0 1px 4px rgb(0 0 0 / 35%)"></div>',
-      });
-      const place = (lat: number, lon: number) => {
-        setPin({ lat, lon });
-        if (marker) marker.setLatLng([lat, lon]);
-        else marker = L.marker([lat, lon], { icon }).addTo(next);
+      const map = L.map(mapNode.current, { zoomControl: false, attributionControl: false, dragging: true }).setView([origin.lat, origin.lon], 15);
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19 }).addTo(map);
+      const read = () => {
+        const center = map.getCenter();
+        setPin({ lat: center.lat, lon: center.lng });
       };
-      next.on("click", (event) => place(event.latlng.lat, event.latlng.lng));
-      place(origin.lat, origin.lon);
-      map = next;
-      window.setTimeout(() => next.invalidateSize(), 50);
+      map.on("move", read);
+      map.on("moveend", read);
+      mapRef.current = map;
+      window.setTimeout(() => map.invalidateSize(), 80);
+      window.setTimeout(() => map.invalidateSize(), 400);
     })();
     return () => {
       cancelled = true;
-      map?.remove();
+      mapRef.current?.remove();
+      mapRef.current = null;
     };
   }, [origin.lat, origin.lon]);
 
+  async function jumpToPlace() {
+    const text = placeQuery.trim();
+    if (!text) return;
+    setFinding(true);
+    setPinNote("");
+    try {
+      const place = await findPlace({ data: { query: text } });
+      if (!place) {
+        setPinNote("That name is not on the map. Search Big White, then drag until the pin sits on the spot.");
+        return;
+      }
+      mapRef.current?.setView([place.lat, place.lon], 16);
+      mapRef.current?.invalidateSize();
+      setPin({ lat: place.lat, lon: place.lon });
+      setName((current) => current || text);
+      setPinNote(`Pin moved to ${place.label}. Drag the map if it needs to be closer.`);
+    } catch {
+      setPinNote("The place search did not answer. Drag the map instead.");
+    } finally {
+      setFinding(false);
+    }
+  }
+
   return (
-    <div className="fixed inset-0 z-[800] flex items-end justify-center bg-navy/50 sm:items-center sm:p-6">
+    <div className="fixed inset-0 z-[800] flex items-end justify-center bg-navy/50 sm:items-center sm:p-4">
       <form
-        className="max-h-[90dvh] w-full overflow-y-auto rounded-t-3xl bg-card p-5 sm:max-w-md sm:rounded-3xl"
+        className="flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-card sm:max-w-md sm:rounded-3xl"
         onSubmit={(event) => {
           event.preventDefault();
           if (busy) return;
@@ -1837,39 +1856,67 @@ function AddStopDialog({
           }).catch(() => setBusy(false));
         }}
       >
-        <h2 className="text-xl font-extrabold">Add new stop</h2>
-        <p className="mt-1 text-sm text-muted">Tap the map to drop the pin. Choose only the details you know are there.</p>
-        <div ref={mapNode} className="mt-3 h-44 overflow-hidden rounded-2xl border border-line" />
-        <input
-          required
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder="Stop name"
-          className="mt-3 w-full rounded-xl border border-line px-3 py-2.5 text-sm outline-none"
-        />
-        <div className="mt-3 flex flex-wrap gap-2">
-          {DETAIL_CHOICES.map((choice) => {
-            const on = picked.includes(choice.id);
-            return (
-              <button
-                key={choice.id}
-                type="button"
-                aria-pressed={on}
-                onClick={() => setPicked((current) => (current.includes(choice.id) ? current.filter((item) => item !== choice.id) : [...current, choice.id]))}
-                className={`rounded-full px-3 py-1.5 text-sm ${on ? "bg-teal font-semibold text-navy" : "bg-paper text-navy"}`}
-              >
-                {choice.label}
-              </button>
-            );
-          })}
+        <div className="shrink-0 px-5 pt-5">
+          <h2 className="text-xl font-extrabold">Add new stop</h2>
+          <p className="mt-1 text-sm text-muted">Drag the map under the pin. On a phone, a tap does not move it.</p>
+          <div className="mt-3 flex gap-2">
+            <input
+              value={placeQuery}
+              onChange={(event) => setPlaceQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  jumpToPlace();
+                }
+              }}
+              placeholder="Find Big White or a nearby name"
+              aria-label="Find the pin location"
+              className="h-11 min-w-0 flex-1 rounded-xl border border-line px-3 text-sm outline-none"
+            />
+            <button type="button" onClick={jumpToPlace} disabled={finding} className="h-11 shrink-0 rounded-xl bg-teal px-3 text-sm font-semibold text-navy disabled:opacity-60">
+              {finding ? "…" : "Find"}
+            </button>
+          </div>
         </div>
-        <div className="mt-4 flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-xl border border-line px-4 py-2.5 text-sm font-semibold">
-            Cancel
-          </button>
-          <button type="submit" disabled={busy} className="rounded-xl bg-navy px-4 py-2.5 text-sm font-semibold text-card disabled:opacity-50">
-            {busy ? "Saving…" : "Add stop"}
-          </button>
+        <div className="relative mx-5 mt-3 h-[42dvh] min-h-52 shrink-0 overflow-hidden rounded-2xl border border-line">
+          <div ref={mapNode} className="absolute inset-0 touch-none" />
+          <div className="pointer-events-none absolute left-1/2 top-1/2 z-[500] -translate-x-1/2 -translate-y-full">
+            <div className="h-8 w-8 rounded-full rounded-bl-none bg-teal shadow rotate-45 border-2 border-white" />
+          </div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+          <p className="mt-2 text-xs text-muted">{pinNote}</p>
+          <input
+            required
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Stop name, such as Ridge Rocket"
+            className="mt-3 w-full rounded-xl border border-line px-3 py-2.5 text-sm outline-none"
+          />
+          <div className="mt-3 flex flex-wrap gap-2">
+            {DETAIL_CHOICES.map((choice) => {
+              const on = picked.includes(choice.id);
+              return (
+                <button
+                  key={choice.id}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => setPicked((current) => (current.includes(choice.id) ? current.filter((item) => item !== choice.id) : [...current, choice.id]))}
+                  className={`rounded-full px-3 py-1.5 text-sm ${on ? "bg-teal font-semibold text-navy" : "bg-paper text-navy"}`}
+                >
+                  {choice.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={onClose} className="rounded-xl border border-line px-4 py-2.5 text-sm font-semibold">
+              Cancel
+            </button>
+            <button type="submit" disabled={busy} className="rounded-xl bg-navy px-4 py-2.5 text-sm font-semibold text-card disabled:opacity-50">
+              {busy ? "Saving…" : "Add stop"}
+            </button>
+          </div>
         </div>
       </form>
     </div>
