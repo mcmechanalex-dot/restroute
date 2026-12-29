@@ -426,16 +426,7 @@ export function RestRouteApp() {
           if (nearest[0]) {
             setSelectedId((current) => (nearest.some((stop) => stop.id === current) ? current : nearest[0].id));
           }
-          const placeName = lookAt?.label.split(",")[0];
-          if (!nearest.length) {
-            setNote(
-              onRoute
-                ? "No stops were found along this drive."
-                : placeName && placeName !== "You"
-                  ? `No matching places were found near ${placeName}.`
-                  : "No matching places were found near you.",
-            );
-          }
+          if (!nearest.length) setNote("");
         })
         .catch(() => {
           if (!stopped) setNote("Could not load nearby stops. Try again in a moment.");
