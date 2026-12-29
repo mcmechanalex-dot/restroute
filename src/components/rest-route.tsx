@@ -25,6 +25,7 @@ import { placePhoto } from "@/lib/place-photo";
 import { recentCheckAt, reviewClock } from "@/lib/review-time";
 import { restPhrase } from "@/lib/rest-words";
 import { checkWeather, findPlace, planTrip, FOOD_DIETS, type DietId, type TripConditions, type TripPlan } from "@/lib/trip-plan";
+import { listStopChecks, saveStopCheck, type StopCheck } from "@/lib/stop-checks";
 import { OWNER_SESSION_KEY, checkOwnerSession, signInOwner } from "@/lib/owner-auth";
 
 type View = "explore" | "business" | "revenue";
@@ -36,6 +37,7 @@ const TERMS_KEY = "restroute_terms_accepted";
 const CHECK_KEY = "restroute-checklist";
 const RATE_KEY = "restroute-ratings";
 const CACHE_KEY = "restroute-offline-stops";
+const CHECKS_KEY = "restroute-checks";
 const DRIVE_KEY = "restroute-drive-stops";
 const CLOSURE_KEY = "restroute-closures";
 const CLAIM_KEY = "restroute-claims";
@@ -193,6 +195,7 @@ export function RestRouteApp() {
   const [locateState, setLocateState] = useState<"pending" | "ready" | "denied">("pending");
   const [closures, setClosures] = useState<Closure[]>([]);
   const [reportStop, setReportStop] = useState<Stop | null>(null);
+  const [checks, setChecks] = useState<Record<string, StopCheck>>({});
   const [offlineNote, setOfflineNote] = useState("");
   const [claims, setClaims] = useState<OfferClaim[]>([]);
   const [startText, setStartText] = useState("");
@@ -219,6 +222,8 @@ export function RestRouteApp() {
       if (Array.isArray(stored)) setAdded(stored as Stop[]);
       const savedRatings = JSON.parse(localStorage.getItem(RATE_KEY) || "[]");
       if (Array.isArray(savedRatings)) setRatings(savedRatings as Visit[]);
+      const savedChecks = JSON.parse(localStorage.getItem(CHECKS_KEY) || "{}");
+      if (savedChecks && typeof savedChecks === "object") setChecks(savedChecks as Record<string, StopCheck>);
       const storedDrive = JSON.parse(localStorage.getItem(DRIVE_KEY) || "[]");
       if (Array.isArray(storedDrive)) setDriveStops(storedDrive.filter((item) => item && typeof item.name === "string"));
       const storedClaims = JSON.parse(localStorage.getItem(CLAIM_KEY) || "[]");
@@ -561,6 +566,94 @@ export function RestRouteApp() {
               : route.length > 1
               ? "No places came back for this drive."
               : "No matching places near you. Move the map or change a filter.";
+
+  const visibleKey = visible.slice(0, 40).map((stop) => stop.id).join("|");
+  useEffect(() => {
+    const ids = visibleKey ? visibleKey.split("|") : [];
+    if (!ids.length) return;
+    let stopped = false;
+    listStopChecks({ data: { ids } })
+      .then((rows) => {
+        if (stopped || !rows.length) return;
+        setChecks((current) => {
+          const merged = { ...current };
+          for (const row of rows) {
+            const previous = merged[row.stopId];
+            if (!previous || previous.at < row.at) merged[row.stopId] = row;
+          }
+          localStorage.setItem(CHECKS_KEY, JSON.stringify(merged));
+          return merged;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      stopped = true;
+    };
+  }, [visibleKey]);
+
+  useEffect(() => {
+    if (!visible.length || (!lookAt && route.length < 2 && !here)) return;
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify(visible.slice(0, 40)));
+      setOfflineNote("These stops are saved on this phone if the signal drops.");
+    } catch {
+      setOfflineNote("");
+    }
+  }, [visibleKey, lookAt, route.length, here]);
+
+  function knownLine(stop: Stop) {
+    const check = checks[stop.id];
+    const visit = ratings.find((item) => item.id === stop.id);
+    const at = !check ? visit?.at : !visit || check.at >= visit.at ? check.at : visit.at;
+    if (!at) return "Listed on the public map";
+    const clock = reviewClock(at);
+    const word = check && (!visit || check.at >= visit.at) ? (check.clean ? "Clean" : "Not clean") : "Checked";
+    return clock ? `${word} · ${clock.ago}` : word;
+  }
+
+  function markCheck(stopId: string, clean: boolean) {
+    const optimistic: StopCheck = { stopId, clean, at: new Date().toISOString() };
+    setChecks((current) => {
+      const merged = { ...current, [stopId]: optimistic };
+      localStorage.setItem(CHECKS_KEY, JSON.stringify(merged));
+      return merged;
+    });
+    saveStopCheck({ data: { stopId, clean } })
+      .then((saved) => {
+        setChecks((current) => {
+          const merged = { ...current, [saved.stopId]: saved };
+          localStorage.setItem(CHECKS_KEY, JSON.stringify(merged));
+          return merged;
+        });
+      })
+      .catch(() => setNote("Saved on this phone. It could not be shared just now."));
+  }
+
+  function nextWashroom() {
+    const origin = lookAt ?? here ?? (route[0] ? { lat: route[0].lat, lon: route[0].lon, label: "this drive" } : null);
+    if (!origin) {
+      setNote("Search a place, or use Near me, then ask for the next washroom.");
+      return;
+    }
+    const nearby = stops.filter((stop) => kmBetween(origin.lat, origin.lon, stop.lat, stop.lon) <= 120 && meetsNeed(stop, "restroom"));
+    const open = nearby.filter((stop) => isOpenNow(stop.hours) !== false);
+    const ranked = [...(open.length ? open : nearby)].sort(
+      (a, b) => kmBetween(origin.lat, origin.lon, a.lat, a.lon) - kmBetween(origin.lat, origin.lon, b.lat, b.lon),
+    );
+    const best = ranked[0];
+    setSheet("stops");
+    if (!best) {
+      setNote("No washroom is listed within 120 km.");
+      return;
+    }
+    const km = kmBetween(origin.lat, origin.lon, best.lat, best.lon);
+    setSelectedId(best.id);
+    setNote(
+      km > 50
+        ? `Next washroom is ${best.name}, ${formatAway(origin, best)}. That is a long gap, so plan the stop.`
+        : `Next washroom is ${best.name}, ${formatAway(origin, best)}.`,
+    );
+  }
 
   const narrowed =
     filters.length > 0 ||
@@ -918,6 +1011,13 @@ export function RestRouteApp() {
             <div className="pointer-events-auto flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={nextWashroom}
+                className="inline-flex h-10 items-center gap-1.5 rounded-full bg-navy px-3 text-sm font-semibold text-card shadow"
+              >
+                Next washroom
+              </button>
+              <button
+                type="button"
                 aria-pressed={showWeather}
                 onClick={toggleWeather}
                 className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-semibold shadow ${showWeather ? "bg-teal text-navy" : "bg-card text-navy"}`}
@@ -957,6 +1057,7 @@ export function RestRouteApp() {
               {filterLoading ? "Updating the map and the list…" : `${visible.length} ${visible.length === 1 ? "place" : "places"}`}
               {filterSummary.length ? ` with ${filterSummary.join(" and ")}` : " on the map"}
             </p>
+            {offlineNote ? <p className="pointer-events-none w-fit max-w-xl text-[11px] text-navy/80">{offlineNote}</p> : null}
             {filters.includes("food") ? (
               <div className="pointer-events-auto flex gap-2 overflow-x-auto pb-1">
                 {FOOD_DIETS.map((diet) => (
@@ -1133,9 +1234,7 @@ export function RestRouteApp() {
                 <span className="min-w-0">
                   <span className="block truncate font-bold">{featured.name}</span>
                   <span className="block truncate text-xs text-muted">{distanceFrom(featured)}</span>
-                  <span className="block truncate text-xs font-semibold text-teal-deep">
-                    {timedVisit(featured).timed ? `${timedVisit(featured).timed?.ago} · ${timedVisit(featured).timed?.expect}` : "No timed visit yet"}
-                  </span>
+                  <span className="block truncate text-xs font-semibold text-teal-deep">{knownLine(featured)}</span>
                 </span>
                 <ChevronRight className="size-4 shrink-0 text-muted" />
               </button>
@@ -1193,6 +1292,9 @@ export function RestRouteApp() {
                           <span className="min-w-0 flex-1">
                             <span className="block truncate font-bold">{stop.name}</span>
                             <span className="mt-0.5 block truncate text-xs text-muted">{distanceFrom(stop)} · {stopKind(stop)}{stop.diets?.length ? ` · ${stop.diets.join(", ")}` : ""}</span>
+                            <span className={`mt-1 block text-xs font-semibold ${knownLine(stop).startsWith("Listed") ? "text-muted" : knownLine(stop).startsWith("Not clean") ? "text-warn" : "text-teal-deep"}`}>
+                              {knownLine(stop)}
+                            </span>
                             <span className="mt-1 flex items-center gap-1 text-xs text-muted">
                               <Star className="size-3.5 fill-gold text-gold" />
                               {visit ? scoreLine(visit.stars) : stop.reviews > 0 ? scoreLine(stop.rating) : "No rating yet"}
@@ -1222,6 +1324,12 @@ export function RestRouteApp() {
                           <button type="button" onClick={() => toggleFavorite(stop.id)} className="inline-flex items-center gap-1 rounded-full bg-paper px-2 py-1 text-xs font-semibold" aria-label={favorites.includes(stop.id) ? "Saved" : "Save"}>
                             <Heart className={`size-3.5 ${favorites.includes(stop.id) ? "fill-warn text-warn" : "text-muted"}`} />
                             {favorites.includes(stop.id) ? "Saved" : "Save"}
+                          </button>
+                          <button type="button" onClick={() => markCheck(stop.id, true)} className="rounded-full bg-teal px-2 py-1 text-xs font-semibold text-navy">
+                            Clean
+                          </button>
+                          <button type="button" onClick={() => markCheck(stop.id, false)} className="rounded-full bg-paper px-2 py-1 text-xs font-semibold text-navy">
+                            Not clean
                           </button>
                           <button type="button" onClick={() => setRatingStop(stop)} className="rounded-full bg-paper px-2 py-1 text-xs font-semibold text-teal-deep">
                             Rate
