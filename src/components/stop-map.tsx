@@ -44,6 +44,7 @@ export function StopMap({
   onBoundsRef.current = onBounds;
   const [ready, setReady] = useState(false);
   const frameKey = useRef("");
+  const browsing = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -80,10 +81,14 @@ export function StopMap({
       tiles.addTo(map);
       let fromUser = false;
       map.on("dragstart", () => {
+        browsing.current = true;
         fromUser = true;
       });
       map.on("zoomstart", (event) => {
-        if ("originalEvent" in event && event.originalEvent) fromUser = true;
+        if ("originalEvent" in event && event.originalEvent) {
+          browsing.current = true;
+          fromUser = true;
+        }
       });
       map.on("moveend", () => {
         const bounds = map.getBounds();
@@ -159,7 +164,7 @@ export function StopMap({
           .addTo(layer);
       }
       const signature = routeKey || `${you ? `${you.lat.toFixed(2)},${you.lon.toFixed(2)}` : "map"}:${nearKey}`;
-      if (!focus && signature && frameKey.current !== signature) {
+      if (!browsing.current && !focus && signature && frameKey.current !== signature) {
         frameKey.current = signature;
         const points: import("leaflet").LatLngExpression[] = [];
         if (route.length > 1) points.push(...route.map((point) => [point.lat, point.lon] as import("leaflet").LatLngExpression));
@@ -179,7 +184,8 @@ export function StopMap({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!ready || !map || !focus) return;
+    if (!ready || !map || !focus?.token) return;
+    browsing.current = false;
     map.setView([focus.lat, focus.lon], 12);
   }, [ready, focus?.token]);
 
@@ -192,13 +198,14 @@ export function StopMap({
       seenSelection.current = true;
       return;
     }
+    if (browsing.current) return;
     const selected = stops.find((stop) => stop.id === selectedId);
     if (!selected) return;
     const point = map.latLngToContainerPoint([selected.lat, selected.lon]);
     const size = map.getSize();
     const inside = point.x > 24 && point.y > 24 && point.x < size.x - 24 && point.y < size.y - 24;
     if (!inside) map.panTo([selected.lat, selected.lon], { animate: true });
-  }, [ready, selectedId, stops]);
+  }, [ready, selectedId]);
 
   return <div ref={el} className="absolute inset-0" />;
 }
