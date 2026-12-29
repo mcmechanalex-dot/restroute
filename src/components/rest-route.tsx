@@ -27,6 +27,8 @@ import { restPhrase } from "@/lib/rest-words";
 import { checkWeather, findPlace, planTrip, FOOD_DIETS, type DietId, type TripConditions, type TripPlan } from "@/lib/trip-plan";
 import { listStopChecks, saveStopCheck, type StopCheck } from "@/lib/stop-checks";
 import { listGuestDetails, saveGuestDetails, type GuestAmenity } from "@/lib/stop-details";
+import { createGuestStop, loadGuestStops } from "@/lib/guest-stops";
+import { loadPlacePhotos } from "@/lib/place-photos";
 import { OWNER_SESSION_KEY, checkOwnerSession, signInOwner } from "@/lib/owner-auth";
 
 type View = "explore" | "business" | "revenue";
@@ -61,6 +63,21 @@ type RecentView = { label: string; lat: number; lon: number; at: string };
 type Closure = { id: string; what: string; at: string };
 type OfferClaim = { id: string; name: string; offer: string; at: string };
 type Visit = { id: string; stars: number; safety?: number; comment?: string; at: string };
+
+function tileFilters(stop: Stop) {
+  return FILTERS.filter(
+    (item) => item.id !== "all" && item.id !== "open" && item.id !== "clean" && item.id !== "safety" && stop.amenities.includes(item.id as Amenity),
+  );
+}
+
+function eateryNote(stop: Stop, pool: Stop[]) {
+  if (!stop.amenities.includes("fuel")) return "";
+  if (stop.amenities.includes("food")) return "Eat in";
+  const beside = pool.some(
+    (other) => other.id !== stop.id && other.amenities.includes("food") && kmBetween(stop.lat, stop.lon, other.lat, other.lon) <= 0.1,
+  );
+  return beside ? "Eatery next door" : "";
+}
 
 function freshClosure(closure: Closure) {
   return Date.now() - new Date(closure.at).getTime() < 18 * 60 * 60 * 1000;
@@ -203,6 +220,8 @@ export function RestRouteApp() {
   const [ownerError, setOwnerError] = useState("");
   const [ownerBusy, setOwnerBusy] = useState(false);
   const [live, setLive] = useState<Stop[]>([]);
+  const [guestStops, setGuestStops] = useState<Stop[]>([]);
+  const [googlePhotos, setGooglePhotos] = useState<Record<string, string>>({});
   const [liveInfo, setLiveInfo] = useState<LivePlaces | null>(null);
   const [placeChanges, setPlaceChanges] = useState<PlaceChanges | null>(null);
   const [here, setHere] = useState<{ lat: number; lon: number } | null>(null);
@@ -275,14 +294,14 @@ export function RestRouteApp() {
   const stops = useMemo(() => {
     const seen = new Set<string>();
     const merged: Stop[] = [];
-    for (const stop of [...filterHits, ...live, ...added, ...SEED_STOPS]) {
+    for (const stop of [...guestStops, ...filterHits, ...live, ...added, ...SEED_STOPS]) {
       if (seen.has(stop.id)) continue;
       seen.add(stop.id);
       const extra = details[stop.id];
       merged.push(extra?.length ? { ...stop, amenities: [...new Set([...stop.amenities, ...extra])] } : stop);
     }
     return merged;
-  }, [added, live, filterHits, details]);
+  }, [added, live, filterHits, details, guestStops]);
 
   const lookAtRef = useRef(lookAt);
   lookAtRef.current = lookAt;
@@ -306,6 +325,13 @@ export function RestRouteApp() {
           }
           setLive(result.stops);
           setPlaceChanges(watchPlaceChanges(bounds, result.stops));
+          const guests = await loadGuestStops({ data: bounds }).catch(() => [] as Stop[]);
+          if (!stopped && guests.length) {
+            setGuestStops((current) => {
+              const seen = new Set(guests.map((stop) => stop.id));
+              return [...guests, ...current.filter((stop) => !seen.has(stop.id))];
+            });
+          }
         }
         setLiveInfo(result);
       } catch {
@@ -635,6 +661,33 @@ export function RestRouteApp() {
       stopped = true;
     };
   }, [visibleKey]);
+
+  const photoKey = visible
+    .slice(0, 6)
+    .filter((stop) => !googlePhotos[stop.id] && !ownPhotos[stop.id] && !String(stop.image || "").startsWith("http"))
+    .map((stop) => stop.id)
+    .join("|");
+  useEffect(() => {
+    const places = visible
+      .filter((stop) => photoKey.split("|").includes(stop.id))
+      .slice(0, 6)
+      .map((stop) => ({ id: stop.id, name: stop.name, lat: stop.lat, lon: stop.lon }));
+    if (!places.length) return;
+    let stopped = false;
+    loadPlacePhotos({ data: { places } })
+      .then((rows) => {
+        if (stopped || !rows.length) return;
+        setGooglePhotos((current) => {
+          const next = { ...current };
+          for (const row of rows) next[row.id] = row.url;
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      stopped = true;
+    };
+  }, [photoKey]);
 
   function rememberView(label: string, lat: number, lon: number) {
     const short = label.split(",")[0]?.trim();
@@ -1067,6 +1120,13 @@ export function RestRouteApp() {
               </button>
               <button
                 type="button"
+                onClick={() => setShowAdd(true)}
+                className="inline-flex h-10 items-center gap-1.5 rounded-full bg-card px-3 text-sm font-semibold text-navy shadow"
+              >
+                <Plus className="size-4" /> Add new stop
+              </button>
+              <button
+                type="button"
                 aria-pressed={showWeather}
                 onClick={toggleWeather}
                 className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-semibold shadow ${showWeather ? "bg-teal text-navy" : "bg-card text-navy"}`}
@@ -1194,7 +1254,7 @@ export function RestRouteApp() {
                       Next clean stop
                     </button>
                     <button type="button" onClick={() => setShowAdd(true)} className="inline-flex items-center gap-1 rounded-full bg-green px-3 py-1 text-xs font-semibold text-card">
-                      <Plus className="size-3.5" /> Add a rest area
+                      <Plus className="size-3.5" /> Add new stop
                     </button>
                     <button type="button" onClick={() => setShowDriveStop(true)} className="rounded-full border border-navy px-3 py-1 text-xs font-semibold text-navy">
                       Add a stop on this drive
@@ -1289,7 +1349,7 @@ export function RestRouteApp() {
             {sheet === "peek" && featured ? (
               <div className="mx-3 mb-3 flex items-center gap-2 lg:hidden">
               <button type="button" onClick={() => setSheet("stops")} className="flex min-w-0 flex-1 items-center gap-3 text-left">
-                <img src={placePhoto(featured, ownPhotos[featured.id])} alt="" className="size-14 shrink-0 rounded-xl object-cover" />
+                <img src={placePhoto(featured, ownPhotos[featured.id] || googlePhotos[featured.id])} alt="" className="size-14 shrink-0 rounded-xl object-cover" />
                 <span className="min-w-0">
                   <span className="block truncate font-bold">{featured.name}</span>
                   <span className="block truncate text-xs text-muted">{distanceFrom(featured)}</span>
@@ -1368,13 +1428,32 @@ export function RestRouteApp() {
                   {visible.map((stop) => {
                     const { visit, timed, own } = timedVisit(stop);
                     const history = ratings.filter((item) => item.id === stop.id);
+                    const marks = tileFilters(stop);
+                    const eatery = eateryNote(stop, stops);
+                    const googlePhoto = !ownPhotos[stop.id] && googlePhotos[stop.id] ? googlePhotos[stop.id] : "";
                     return (
                       <article key={stop.id} className={`overflow-hidden rounded-2xl border bg-card ${selectedId === stop.id ? "border-teal" : "border-line"}`}>
                         <button type="button" onClick={() => setSelectedId(stop.id)} className="flex w-full gap-3 p-2 text-left">
-                          <img src={placePhoto(stop, ownPhotos[stop.id])} alt="" className="h-20 w-24 shrink-0 rounded-xl object-cover" />
+                          <span className="relative h-20 w-24 shrink-0">
+                            <img src={placePhoto(stop, ownPhotos[stop.id] || googlePhoto)} alt="" className="h-20 w-24 rounded-xl object-cover" />
+                            {googlePhoto ? <span className="absolute bottom-1 left-1 rounded bg-navy/80 px-1 text-[9px] font-semibold text-card">Google</span> : null}
+                          </span>
                           <span className="min-w-0 flex-1">
                             <span className="block truncate font-bold">{stop.name}</span>
                             <span className="mt-0.5 block truncate text-xs text-muted">{distanceFrom(stop)} · {stopKind(stop)}{stop.diets?.length ? ` · ${stop.diets.join(", ")}` : ""}</span>
+                            {eatery ? <span className="mt-1 block text-xs font-semibold text-teal-deep">{eatery}</span> : null}
+                            {marks.length ? (
+                              <span className="mt-1 flex flex-wrap gap-1">
+                                {marks.map((mark) => (
+                                  <span
+                                    key={mark.id}
+                                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${filters.includes(mark.id) ? "bg-navy text-card" : "bg-paper text-navy"}`}
+                                  >
+                                    {mark.label}
+                                  </span>
+                                ))}
+                              </span>
+                            ) : null}
                             <span className={`mt-1 block text-xs font-semibold ${knownLine(stop).startsWith("Listed") ? "text-muted" : knownLine(stop).startsWith("Not clean") ? "text-warn" : "text-teal-deep"}`}>
                               {knownLine(stop)}
                             </span>
@@ -1484,15 +1563,17 @@ export function RestRouteApp() {
       {showAd ? <AdvertiseDialog onClose={() => { setShowAd(false); setView("explore"); }} onSubmit={addSponsored} /> : null}
       {showAdd ? (
         <AddStopDialog
-          origin={lookAt ?? here}
+          origin={lookAt ?? here ?? { lat: 43.7, lon: -79.4 }}
           onClose={() => setShowAdd(false)}
-          onSave={(stop) => {
-            const next = [stop, ...added];
-            setAdded(next);
-            localStorage.setItem(EXTRA_KEY, JSON.stringify(next));
-            setSelectedId(stop.id);
+          onSave={async (stop) => {
+            const saved = await createGuestStop({
+              data: { name: stop.name, lat: stop.lat, lon: stop.lon, amenities: stop.amenities },
+            });
+            setGuestStops((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
+            setSelectedId(saved.id);
             setShowAdd(false);
-            setNote(`${stop.name} was added as a rest area on this device.`);
+            setSheet("stops");
+            setNote(`${saved.name} was added. Other guests can see it.`);
           }}
         />
       ) : null}
@@ -1678,63 +1759,116 @@ function CheckDialog({
   );
 }
 
-function AddStopDialog({ origin, onClose, onSave }: { origin: { lat: number; lon: number } | null; onClose: () => void; onSave: (stop: Stop) => void }) {
+function AddStopDialog({
+  origin,
+  onClose,
+  onSave,
+}: {
+  origin: { lat: number; lon: number };
+  onClose: () => void;
+  onSave: (stop: Stop) => Promise<void>;
+}) {
   const [name, setName] = useState("");
-  const [highway, setHighway] = useState("");
-  const [location, setLocation] = useState("");
+  const [pin, setPin] = useState(origin);
+  const [picked, setPicked] = useState<GuestAmenity[]>([]);
+  const [busy, setBusy] = useState(false);
+  const mapNode = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const node = mapNode.current;
+    if (!node) return;
+    let map: { remove: () => void } | null = null;
+    let marker: { setLatLng: (latlng: [number, number]) => void } | null = null;
+    let cancelled = false;
+    (async () => {
+      const leaflet = await import("leaflet");
+      if (cancelled) return;
+      const L = leaflet.default;
+      const next = L.map(node, { zoomControl: false, attributionControl: false }).setView([origin.lat, origin.lon], 14);
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+        maxZoom: 18,
+      }).addTo(next);
+      const icon = L.divIcon({
+        className: "pin-wrap",
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+        html: '<div style="width:18px;height:18px;border-radius:999px;background:#12B8B0;border:2px solid #fff;box-shadow:0 1px 4px rgb(0 0 0 / 35%)"></div>',
+      });
+      const place = (lat: number, lon: number) => {
+        setPin({ lat, lon });
+        if (marker) marker.setLatLng([lat, lon]);
+        else marker = L.marker([lat, lon], { icon }).addTo(next);
+      };
+      next.on("click", (event) => place(event.latlng.lat, event.latlng.lng));
+      place(origin.lat, origin.lon);
+      map = next;
+      window.setTimeout(() => next.invalidateSize(), 50);
+    })();
+    return () => {
+      cancelled = true;
+      map?.remove();
+    };
+  }, [origin.lat, origin.lon]);
 
   return (
     <div className="fixed inset-0 z-[800] flex items-end justify-center bg-navy/50 sm:items-center sm:p-6">
       <form
-        className="w-full rounded-t-3xl bg-card p-5 sm:max-w-md sm:rounded-3xl"
+        className="max-h-[90dvh] w-full overflow-y-auto rounded-t-3xl bg-card p-5 sm:max-w-md sm:rounded-3xl"
         onSubmit={(event) => {
           event.preventDefault();
+          if (busy) return;
+          setBusy(true);
           onSave({
-            id: `local-${Date.now()}`,
+            id: "new",
             name: name.trim(),
-            highway: highway.trim() || "LOCAL STOP",
-            corridor: "401",
-            region: "Canada",
-            location: location.trim() || "Added on this device",
+            highway: "GUEST",
+            corridor: "All",
+            region: pin.lat >= 49 ? "Canada" : "USA",
+            location: "Added by a guest",
             rating: 0,
             reviews: 0,
-            tags: ["New"],
-            amenities: ["open", "free"],
-            image: "/stops/silver-creek.jpg",
-            lat: origin?.lat ?? 43.7,
-            lon: origin?.lon ?? -79.4,
+            tags: ["Guest"],
+            amenities: ["open", ...picked],
+            image: "",
+            lat: pin.lat,
+            lon: pin.lon,
             safety: 0,
             clean: 0,
-          });
+          }).catch(() => setBusy(false));
         }}
       >
-        <h2 className="text-xl font-extrabold">Add a rest area</h2>
-        <p className="mt-1 text-sm text-muted">This lists a place to pull over. It is not a stop on your current drive. It stays in this browser.</p>
+        <h2 className="text-xl font-extrabold">Add new stop</h2>
+        <p className="mt-1 text-sm text-muted">Tap the map to drop the pin. Choose only the details you know are there.</p>
+        <div ref={mapNode} className="mt-3 h-44 overflow-hidden rounded-2xl border border-line" />
         <input
           required
           value={name}
           onChange={(event) => setName(event.target.value)}
-          placeholder="Rest area name"
-          className="mt-4 w-full rounded-xl border border-line px-3 py-2.5 text-sm outline-none"
+          placeholder="Stop name"
+          className="mt-3 w-full rounded-xl border border-line px-3 py-2.5 text-sm outline-none"
         />
-        <input
-          value={highway}
-          onChange={(event) => setHighway(event.target.value)}
-          placeholder="Highway or exit"
-          className="mt-2 w-full rounded-xl border border-line px-3 py-2.5 text-sm outline-none"
-        />
-        <input
-          value={location}
-          onChange={(event) => setLocation(event.target.value)}
-          placeholder="City"
-          className="mt-2 w-full rounded-xl border border-line px-3 py-2.5 text-sm outline-none"
-        />
+        <div className="mt-3 flex flex-wrap gap-2">
+          {DETAIL_CHOICES.map((choice) => {
+            const on = picked.includes(choice.id);
+            return (
+              <button
+                key={choice.id}
+                type="button"
+                aria-pressed={on}
+                onClick={() => setPicked((current) => (current.includes(choice.id) ? current.filter((item) => item !== choice.id) : [...current, choice.id]))}
+                className={`rounded-full px-3 py-1.5 text-sm ${on ? "bg-teal font-semibold text-navy" : "bg-paper text-navy"}`}
+              >
+                {choice.label}
+              </button>
+            );
+          })}
+        </div>
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" onClick={onClose} className="rounded-xl border border-line px-4 py-2.5 text-sm font-semibold">
             Cancel
           </button>
-          <button type="submit" className="rounded-xl bg-green px-4 py-2.5 text-sm font-semibold text-card">
-            Save rest area
+          <button type="submit" disabled={busy} className="rounded-xl bg-navy px-4 py-2.5 text-sm font-semibold text-card disabled:opacity-50">
+            {busy ? "Saving…" : "Add stop"}
           </button>
         </div>
       </form>

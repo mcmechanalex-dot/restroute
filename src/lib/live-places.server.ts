@@ -271,7 +271,7 @@ async function fromGoogle(box: Box, key: string): Promise<Stop[]> {
       "content-type": "application/json",
       "X-Goog-Api-Key": key,
       "X-Goog-FieldMask":
-        "places.id,places.displayName,places.formattedAddress,places.location,places.rating,places.userRatingCount,places.types,places.regularOpeningHours",
+        "places.id,places.displayName,places.formattedAddress,places.location,places.rating,places.userRatingCount,places.types,places.regularOpeningHours,places.photos.name",
     },
     body: JSON.stringify({
       includedTypes: ["rest_stop", "gas_station", "electric_vehicle_charging_station"],
@@ -291,9 +291,29 @@ async function fromGoogle(box: Box, key: string): Promise<Stop[]> {
       userRatingCount?: number;
       types?: string[];
       regularOpeningHours?: { openNow?: boolean };
+      photos?: Array<{ name?: string }>;
     }>;
   };
-  return (payload.places || [])
+  const places = payload.places || [];
+  const photos = new Map<string, string>();
+  await Promise.all(
+    places.slice(0, 8).map(async (place) => {
+      const photoName = place.photos?.[0]?.name;
+      if (!photoName) return;
+      try {
+        const photo = await fetch(`https://places.googleapis.com/v1/${photoName}/media?maxHeightPx=480&skipHttpRedirect=true`, {
+          headers: { "X-Goog-Api-Key": key },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!photo.ok) return;
+        const body = (await photo.json()) as { photoUri?: string };
+        if (body.photoUri) photos.set(place.id, body.photoUri);
+      } catch {
+        return;
+      }
+    }),
+  );
+  return places
     .map((place) => {
       const lat = place.location?.latitude;
       const lon = place.location?.longitude;
@@ -312,6 +332,7 @@ async function fromGoogle(box: Box, key: string): Promise<Stop[]> {
         rating: place.rating || 0,
         reviews: place.userRatingCount || 0,
         amenities,
+        image: photos.get(place.id) || "",
         source: "google",
         evNetwork: types.includes("electric_vehicle_charging_station") ? "Public charger" : undefined,
         tags: types.includes("electric_vehicle_charging_station") ? ["EV", "Live"] : ["Google", "Live"],
